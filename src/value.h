@@ -288,6 +288,7 @@ struct QueryObj : Object {
     std::vector<QueryStep> steps;
     bool parallel = false;
     bool ordered = false;
+    bool gpu = false;                // parallel(device = gpu): agregaty tensora liczone na GPU
     int threads = 0;
     QueryObj() : Object(Kind::Query) {}
 };

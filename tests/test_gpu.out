@@ -1,0 +1,21 @@
+tensor<f32, 8>[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] 28.0 (8,) f32
+[1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0]
+140.0 7.0 0.0 3.5
+502500.0
+[2016.0, 6112.0]
+[[7.0, 10.0], [15.0, 22.0]] [[1.0, 3.0], [2.0, 4.0]]
+5050.0 100.0 50.5 100
+171700.0
+query[96.0, 97.0, 98.0, 99.0, 100.0]
+5050.0 100 100.0 100 1
+tensor<i32, 2, 3>[0, 0, 0, 0, 0, 7] [[0, 0, 0], [0, 0, 7]]
+tensor<f64, 3>[0.5, 1.0, 1.5] tensor<i64, 3>[9, 8, 7]
+ValueError: tensory o różnych kształtach (3 i 4)
+TypeError: nieobsługiwany typ elementów tensora 'q8' (f32, f64, i32, i64, bool)
+TypeError: @cuda 'zly': konstrukcja nieobsługiwana w kernelu (dozwolone: liczby, bufory, gpu.*, funkcje matematyczne) (linia 51)
+histogram: [3, 3, 2, 2]
+2D: [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+pętla: 5050
+TypeError: kernel 'petla' oczekuje 2 argumentów pozycyjnych
+kernel: <kernel @cuda petla> true
+[exit 0]

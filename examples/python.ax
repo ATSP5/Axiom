@@ -1,0 +1,21 @@
+# Most do Pythona: import py "moduł" as nazwa. Wymaga zainstalowanego Pythona 3.8+
+# (AXIOM_PYTHON = katalog instalacji albo plik python3XY.dll, jeśli nie zostanie znaleziony sam).
+print(python.info());
+import py "statistics" as st;
+import py "collections" as col;
+import py "fractions" as fr;
+
+dane = [2.5, 3.1, 4.7, 1.2, 3.3];
+print("średnia:", st.mean(dane), " mediana:", st.median(dane), " odchylenie:", round(st.stdev(dane), 4));
+
+licznik = col.Counter("abrakadabra");
+print("najczęstsze:", licznik.most_common(3));
+
+# obiekty Pythona: atrybuty, operatory, argumenty nazwane
+a = fr.Fraction(1, 3);
+b = fr.Fraction(1, 6);
+print(a + b, (a + b).denominator, fr.Fraction("3/4") * 2);
+
+# kod Pythona wprost
+python.exec("def fib(n):\n    a, b = 0, 1\n    for _ in range(n): a, b = b, a + b\n    return a\n");
+print("fib(100) =", python.eval("fib(100)"));   # duże liczby -> int dowolnej precyzji

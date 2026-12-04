@@ -6,6 +6,13 @@
 //   version = "0.1.0"               json5 = { git = "https://github.com/x/json5-ax", tag = "v1.2" }
 //   main = "src/main.ax"
 //
+// Rejestr pakietów (etap 6) to katalog (lokalny albo udział sieciowy): <rejestr>/<nazwa>/<wersja>/ z kopią pakietu.
+// Położenie: --registry KATALOG, [registry] path = "..." w axiom.toml, zmienna AXIOM_REGISTRY albo ~/.axiom/rejestr.
+// Zależność z rejestru to zakres wersji (semver):  json5 = "^1.2"   /  mat = { version = "~0.3.1" }
+//   "1.2" i "^1.2" — zgodne wersje (>=1.2.0, <2.0.0; dla 0.x: <0.(x+1).0), "~1.2.3" — >=1.2.3, <1.3.0,
+//   "=1.2.3", ">=1.0, <2", "*". Wybierana jest najwyższa pasująca wersja; axiom.lock ją zapamiętuje.
+// Polecenia: axiom publish [--registry DIR] [--dry-run], axiom search [TEKST], axiom add NAZWA[@ZAKRES].
+//
 // Przy uruchamianiu skryptu z katalogu projektu interpreter czyta axiom.lock (albo axiom.toml) i rejestruje
 // pakiety: `import narzedzia` ładuje plik wejściowy pakietu, `import narzedzia.tekst` — src/tekst.ax pakietu.
 #include "interp.h"
@@ -18,6 +25,8 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <algorithm>
+#include <cstring>
 
 namespace ax {
 
@@ -105,6 +114,119 @@ const char* kNull = "2>NUL";
 const char* kNull = "2>/dev/null";
 #endif
 
+// ---------------------------------------------------------------- rejestr i wersje (semver)
+struct Ver {
+    int64_t p[3] = {0, 0, 0};
+    std::string pre;   // 1.0.0-beta: wersja przedpremierowa (niższa niż 1.0.0)
+    int parts = 0;
+};
+bool parseVer(const std::string& s0, Ver& v) {
+    std::string s = s0;
+    while (!s.empty() && s[0] == 'v') s.erase(0, 1);
+    size_t dash = s.find_first_of("-+");
+    if (dash != std::string::npos) { if (s[dash] == '-') v.pre = s.substr(dash + 1, s.find('+', dash) - dash - 1); s.resize(dash); }
+    size_t pos = 0;
+    v.parts = 0;
+    while (pos <= s.size() && v.parts < 3) {
+        size_t e = s.find('.', pos);
+        std::string part = s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+        if (part.empty() || part.find_first_not_of("0123456789") != std::string::npos) return false;
+        v.p[v.parts++] = std::stoll(part);
+        if (e == std::string::npos) return true;
+        pos = e + 1;
+    }
+    return false;
+}
+int cmpVer(const Ver& a, const Ver& b) {
+    for (int i = 0; i < 3; i++) if (a.p[i] != b.p[i]) return a.p[i] < b.p[i] ? -1 : 1;
+    if (a.pre == b.pre) return 0;
+    if (a.pre.empty()) return 1;
+    if (b.pre.empty()) return -1;
+    return a.pre < b.pre ? -1 : 1;
+}
+std::string trimS(std::string s) {
+    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && std::isspace((unsigned char)s[i])) i++;
+    return s.substr(i);
+}
+// czy wersja spełnia zakres ("^1.2", "~1.2.3", ">=1, <2", "=1.0.0", "*")
+bool matches(const Ver& v, const std::string& range) {
+    std::string r = trimS(range);
+    if (r.empty() || r == "*") return v.pre.empty();
+    size_t comma = r.find(',');
+    if (comma != std::string::npos) return matches(v, r.substr(0, comma)) && matches(v, r.substr(comma + 1));
+    std::string op;
+    for (const char* o : {">=", "<=", ">", "<", "=", "^", "~"}) if (r.rfind(o, 0) == 0) { op = o; break; }
+    Ver b;
+    if (!parseVer(trimS(r.substr(op.size())), b)) return false;
+    int c = cmpVer(v, b);
+    if (op == ">=") return c >= 0;
+    if (op == "<=") return c <= 0;
+    if (op == ">") return c > 0;
+    if (op == "<") return c < 0;
+    if (op == "=") return c == 0;
+    if (!v.pre.empty() && b.pre.empty()) return false;   // przedpremierowe tylko na wyraźne życzenie
+    if (c < 0) return false;
+    Ver hi;
+    if (op == "~") {   // ~1.2.3 -> <1.3.0 ; ~1 -> <2.0.0
+        if (b.parts <= 1) hi.p[0] = b.p[0] + 1;
+        else { hi.p[0] = b.p[0]; hi.p[1] = b.p[1] + 1; }
+    } else {           // ^ i zakres bez operatora: zgodność wg pierwszego niezerowego składnika
+        if (b.p[0] > 0 || b.parts == 1) hi.p[0] = b.p[0] + 1;
+        else if (b.p[1] > 0 || b.parts == 2) { hi.p[1] = b.p[1] + 1; }
+        else { hi.p[2] = b.p[2] + 1; }
+    }
+    return cmpVer(v, hi) < 0;
+}
+bool validRange(const std::string& range) {
+    std::string r = trimS(range);
+    if (r.empty() || r == "*") return true;
+    size_t comma = r.find(',');
+    if (comma != std::string::npos) return validRange(r.substr(0, comma)) && validRange(r.substr(comma + 1));
+    for (const char* o : {">=", "<=", ">", "<", "=", "^", "~"}) if (r.rfind(o, 0) == 0) { r = trimS(r.substr(std::strlen(o))); break; }
+    Ver v;
+    return parseVer(r, v);
+}
+
+std::string g_registryOverride;   // --registry
+fs::path homeDir() {
+    const char* h = std::getenv("USERPROFILE");
+    if (!h || !*h) h = std::getenv("HOME");
+    return h ? P(h) : fs::current_path();
+}
+fs::path registryDir(Interp& I, const fs::path& root) {
+    if (!g_registryOverride.empty()) return fs::absolute(P(g_registryOverride));
+    if (!root.empty()) {
+        Value cfg = readToml(I, u8(root / "axiom.toml"));
+        std::string p = sget(dget(cfg, "registry"), "path");
+        if (!p.empty()) { fs::path rp = P(p); return rp.is_relative() ? root / rp : rp; }
+    }
+    if (const char* e = std::getenv("AXIOM_REGISTRY")) if (*e) return P(e);
+    return homeDir() / ".axiom" / "rejestr";
+}
+// wersje pakietu w rejestrze (rosnąco)
+std::vector<std::pair<Ver, std::string>> registryVersions(const fs::path& reg, const std::string& name) {
+    std::vector<std::pair<Ver, std::string>> out;
+    std::error_code ec;
+    fs::path d = reg / P(name);
+    if (!fs::is_directory(d, ec)) return out;
+    for (auto& e : fs::directory_iterator(d, ec)) {
+        if (!e.is_directory(ec)) continue;
+        Ver v;
+        std::string n = u8(e.path().filename());
+        if (parseVer(n, v) && v.parts == 3) out.push_back({v, n});
+    }
+    std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return cmpVer(a.first, b.first) < 0; });
+    return out;
+}
+// najwyższa wersja spełniająca zakres; "" gdy brak
+std::string registryPick(const fs::path& reg, const std::string& name, const std::string& range) {
+    auto vs = registryVersions(reg, name);
+    for (auto it = vs.rbegin(); it != vs.rend(); ++it) if (matches(it->first, range)) return it->second;
+    return "";
+}
+
 struct Resolved {
     std::string name, source, dir, url, rev, commit, version;   // dir: względem katalogu projektu
 };
@@ -137,12 +259,32 @@ struct Installer {
         Resolved r;
         r.name = name;
         std::string path = sget(spec, "path"), git = sget(spec, "git");
-        if (isKind(spec, Kind::Str)) pkgFail(std::string(T("zależność '", "dependency '")) + name +
-                                             T("': podaj { path = \"...\" } albo { git = \"...\" } (rejestr pakietów nie jest jeszcze dostępny)",
-                                               "': use { path = \"...\" } or { git = \"...\" } (a package registry is not available yet)"));
+        std::string range = isKind(spec, Kind::Str) ? as<StrObj>(spec)->s : sget(spec, "version");
         std::error_code ec;
         fs::path dir;
-        if (!path.empty()) {
+        if (path.empty() && git.empty()) {   // rejestr
+            if (!validRange(range)) pkgFail(std::string(T("zależność '", "dependency '")) + name + "': " + T("niepoprawny zakres wersji '", "invalid version range '") + range + "'");
+            fs::path reg = sget(spec, "registry").empty() ? registryDir(I, root) : P(sget(spec, "registry"));
+            r.source = "registry";
+            r.rev = range.empty() ? "*" : range;
+            auto lk = locked.find(name);
+            std::string ver;
+            Ver lv;
+            if (lk != locked.end() && lk->second.source == "registry" && parseVer(lk->second.version, lv) && matches(lv, r.rev) &&
+                fs::is_directory(reg / P(name) / P(lk->second.version), ec))
+                ver = lk->second.version;   // wersja z axiom.lock, dopóki spełnia zakres
+            if (ver.empty()) ver = registryPick(reg, name, r.rev);
+            if (ver.empty()) {
+                auto vs = registryVersions(reg, name);
+                std::string have;
+                for (auto& v : vs) have += (have.empty() ? "" : ", ") + v.second;
+                pkgFail(std::string(T("pakiet '", "package '")) + name + "' " + r.rev + ": " +
+                        (vs.empty() ? std::string(T("nie ma go w rejestrze ", "not found in registry ")) + u8(reg)
+                                    : std::string(T("brak pasującej wersji (dostępne: ", "no matching version (available: ")) + have + ")"));
+            }
+            dir = reg / P(name) / P(ver);
+            r.url = u8(reg);
+        } else if (!path.empty()) {
             r.source = "path";
             dir = fs::weakly_canonical(base / P(path), ec);
             if (!fs::is_directory(dir, ec)) pkgFail(std::string(T("zależność '", "dependency '")) + name + "': " + T("nie ma katalogu ", "no directory ") + u8(dir));
@@ -179,6 +321,7 @@ struct Installer {
         }
         Value meta = readToml(I, u8(dir / "axiom.toml"));
         r.version = sget(dget(meta, "package"), "version");
+        if (r.source == "registry") r.dir = u8(dir);   // bezwzględnie: rejestr leży poza projektem
         done[name] = r;
         order.push_back(name);
         if (verbose) std::printf("  %s %s%s%s  [%s]%s%s\n", name.c_str(), r.version.empty() ? "" : "v", r.version.c_str(), "",
@@ -196,6 +339,7 @@ std::map<std::string, Resolved> readLock(Interp& I, const fs::path& root) {
     for (auto& e : as<ListObj>(arr)->items) {
         Resolved r;
         r.name = sget(e, "name"); r.source = sget(e, "source"); r.dir = sget(e, "dir"); r.url = sget(e, "git");
+        if (r.url.empty()) r.url = sget(e, "registry");
         r.rev = sget(e, "rev"); r.commit = sget(e, "commit"); r.version = sget(e, "version");
         if (!r.name.empty()) out[r.name] = r;
     }
@@ -213,7 +357,7 @@ void writeLock(const fs::path& root, const Installer& ins) {
         };
         s += "\n[[package]]\nname = " + q(r.name) + "\nsource = " + q(r.source) + "\ndir = " + q(r.dir) + "\n";
         if (!r.version.empty()) s += "version = " + q(r.version) + "\n";
-        if (!r.url.empty()) s += "git = " + q(r.url) + "\n";
+        if (!r.url.empty()) s += (r.source == "registry" ? "registry = " : "git = ") + q(r.url) + "\n";
         if (!r.rev.empty()) s += "rev = " + q(r.rev) + "\n";
         if (!r.commit.empty()) s += "commit = " + q(r.commit) + "\n";
     }
@@ -347,6 +491,12 @@ std::string setupProject(Interp& I, const std::string& start) {
                 std::string name = as<StrObj>(k)->s, path = sget(v, "path");
                 Resolved r; r.name = name;
                 r.dir = !path.empty() ? path : u8(fs::path(".axiom") / "pakiety" / P(name));
+                if (path.empty() && sget(v, "git").empty()) {   // rejestr: najwyższa pasująca wersja
+                    fs::path reg = sget(v, "registry").empty() ? registryDir(I, root) : P(sget(v, "registry"));
+                    std::string range = isKind(v, Kind::Str) ? as<StrObj>(v)->s : sget(v, "version");
+                    std::string ver = registryPick(reg, name, range);
+                    r.dir = u8(reg / P(name) / P(ver.empty() ? "?" : ver));
+                }
                 pk[name] = r;
             });
         }
@@ -382,8 +532,9 @@ std::string projectMain(Interp& I, const std::string& root) {
     return u8(P(root) / P(m));
 }
 
-int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& args) {
+int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& argsIn) {
     std::error_code ec;
+    std::vector<std::string> args = argsIn;
     try {
         if (cmd == "new") {
             if (args.empty()) { std::fprintf(stderr, "%s\n", T("użycie: axiom new NAZWA", "usage: axiom new NAME")); return 2; }
@@ -392,11 +543,86 @@ int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& a
             return doInit(fs::absolute(dir, ec), defaultName(dir));
         }
         if (cmd == "init") return doInit(fs::current_path(ec), args.empty() ? "" : args[0]);
+        // --registry KATALOG (dla publish / search / add / install)
+        std::vector<std::string> args2;
+        bool dryRun = false;
+        for (size_t i = 0; i < args.size(); i++) {
+            if (args[i] == "--registry") { if (i + 1 >= args.size()) pkgFail("--registry: brak wartości"); g_registryOverride = args[++i]; }
+            else if (args[i] == "--dry-run") dryRun = true;
+            else args2.push_back(args[i]);
+        }
+        args = args2;
+        if (cmd == "search") {
+            std::string rs = findProjectRoot(".");
+            fs::path reg = registryDir(I, rs.empty() ? fs::path() : P(rs));
+            std::string q = args.empty() ? "" : args[0];
+            for (auto& c : q) c = (char)std::tolower((unsigned char)c);
+            std::vector<std::string> names;
+            if (fs::is_directory(reg, ec))
+                for (auto& e : fs::directory_iterator(reg, ec)) if (e.is_directory(ec)) names.push_back(u8(e.path().filename()));
+            std::sort(names.begin(), names.end());
+            int shown = 0;
+            for (auto& n : names) {
+                auto vs = registryVersions(reg, n);
+                if (vs.empty()) continue;
+                Value meta = readToml(I, u8(reg / P(n) / P(vs.back().second) / "axiom.toml"));
+                std::string desc = sget(dget(meta, "package"), "description");
+                std::string hay = n + " " + desc;
+                for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
+                if (!q.empty() && hay.find(q) == std::string::npos) continue;
+                std::printf("%-20s %-10s %s\n", n.c_str(), vs.back().second.c_str(), desc.c_str());
+                shown++;
+            }
+            if (!shown) std::printf("%s %s\n", T("Brak pakietów w rejestrze", "No packages in registry"), u8(reg).c_str());
+            return 0;
+        }
         std::string rootS = findProjectRoot(".");
         if (rootS.empty()) { std::fprintf(stderr, "axiom %s: %s\n", cmd.c_str(), T("nie znaleziono axiom.toml (utwórz projekt: axiom init)", "axiom.toml not found (create a project: axiom init)")); return 1; }
         fs::path root = P(rootS);
         std::string tomlPath = u8(root / "axiom.toml");
         if (cmd == "install") return doInstall(I, root, false);
+        if (cmd == "publish") {
+            Value cfg = readToml(I, tomlPath);
+            Value pkg = dget(cfg, "package");
+            std::string name = sget(pkg, "name"), version = sget(pkg, "version");
+            Ver v;
+            if (name.empty()) pkgFail(T("axiom.toml: brak [package] name", "axiom.toml: missing [package] name"));
+            if (!parseVer(version, v) || v.parts != 3) pkgFail(std::string(T("axiom.toml: wersja musi mieć postać X.Y.Z (jest '", "axiom.toml: version must be X.Y.Z (found '")) + version + "')");
+            // zależności lokalne (path) nie są przenośne: pakiet w rejestrze może zależeć tylko od rejestru i git
+            Value deps = dget(cfg, "dependencies");
+            if (isKind(deps, Kind::Dict)) as<DictObj>(deps)->each([&](const Value& k, const Value& d) {
+                if (!sget(d, "path").empty()) pkgFail(std::string(T("zależność '", "dependency '")) + as<StrObj>(k)->s +
+                                                      T("' wskazuje katalog lokalny (path) — opublikuj ją najpierw i użyj zakresu wersji",
+                                                        "' points to a local directory (path) — publish it first and use a version range"));
+            });
+            fs::path reg = registryDir(I, root);
+            fs::path dest = reg / P(name) / P(version);
+            if (fs::exists(dest, ec)) pkgFail(std::string(T("wersja ", "version ")) + version + T(" pakietu '", " of package '") + name + T("' już jest w rejestrze (wersje są niezmienne — podnieś version)", "' is already in the registry (versions are immutable — bump version)"));
+            // pliki pakietu: wszystko poza .git, .axiom, axiom.lock i plikami wykonywalnymi
+            std::vector<fs::path> files;
+            for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                std::string top = u8(fs::relative(it->path(), root, ec));
+                std::string first = top.substr(0, top.find('/'));
+                if (first == ".git" || first == ".axiom" || first == "axiom.lock" || first == "target") { if (it->is_directory(ec)) it.disable_recursion_pending(); continue; }
+                std::string ext = u8(it->path().extension());
+                if (it->is_regular_file(ec) && ext != ".exe" && ext != ".axc" && ext != ".dll" && ext != ".so") files.push_back(it->path());
+            }
+            std::printf("%s %s %s -> %s\n", dryRun ? T("Sprawdzono", "Checked") : T("Publikowanie", "Publishing"), name.c_str(), version.c_str(), u8(dest).c_str());
+            for (auto& f : files) std::printf("  %s\n", u8(fs::relative(f, root, ec)).c_str());
+            if (dryRun) return 0;
+            fs::path tmp = reg / P(name) / P("." + version + ".tmp");
+            fs::remove_all(tmp, ec);
+            for (auto& f : files) {
+                fs::path to = tmp / fs::relative(f, root, ec);
+                fs::create_directories(to.parent_path(), ec);
+                fs::copy_file(f, to, fs::copy_options::overwrite_existing, ec);
+                if (ec) pkgFail(std::string(T("nie można skopiować ", "cannot copy ")) + u8(f) + ": " + ec.message());
+            }
+            fs::rename(tmp, dest, ec);   // atomowo: wersja pojawia się w całości albo wcale
+            if (ec) pkgFail(std::string(T("nie można zapisać w rejestrze: ", "cannot write to registry: ")) + ec.message());
+            std::printf("%s: %zu %s\n", T("Opublikowano", "Published"), files.size(), T("plik(ów)", "file(s)"));
+            return 0;
+        }
         if (cmd == "update") {
             if (!args.empty()) {   // aktualizacja wybranych pakietów git: usunięcie kopii i wpisu blokady
                 for (auto& n : args) fs::remove_all(root / ".axiom" / "pakiety" / P(n), ec);
@@ -444,10 +670,31 @@ int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& a
             } else {
                 bool hasSrc = false;
                 for (auto& kv : spec) if (kv.first == "path" || kv.first == "git") hasSrc = true;
-                if (!hasSrc) pkgFail(T("podaj --path KATALOG albo --git URL", "give --path DIR or --git URL"));
-                std::string v = "{ ";
-                for (size_t k = 0; k < spec.size(); k++) v += (k ? ", " : "") + spec[k].first + " = " + tomlQuote(spec[k].second);
-                v += " }";
+                std::string v;
+                if (!hasSrc) {   // z rejestru: axiom add nazwa  /  axiom add nazwa@^1.2
+                    std::string range;
+                    size_t at = name.find('@');
+                    if (at != std::string::npos) { range = name.substr(at + 1); name.resize(at); }
+                    fs::path reg = registryDir(I, root);
+                    if (range.empty()) {
+                        auto vs = registryVersions(reg, name);
+                        if (vs.empty()) pkgFail(std::string(T("pakietu '", "package '")) + name + T("' nie ma w rejestrze ", "' is not in registry ") + u8(reg) +
+                                                T(" (zależność lokalna: --path KATALOG, z repozytorium: --git URL)", " (local dependency: --path DIR, repository: --git URL)"));
+                        range = "^" + vs.back().second;
+                    } else if (!validRange(range)) pkgFail(std::string(T("niepoprawny zakres wersji '", "invalid version range '")) + range + "'");
+                    if (registryPick(reg, name, range).empty()) {   // sprawdzenie przed zmianą axiom.toml
+                        std::string have;
+                        for (auto& x : registryVersions(reg, name)) have += (have.empty() ? "" : ", ") + x.second;
+                        pkgFail(std::string(T("pakiet '", "package '")) + name + "' " + range + ": " +
+                                (have.empty() ? std::string(T("nie ma go w rejestrze ", "not found in registry ")) + u8(reg)
+                                              : std::string(T("brak pasującej wersji (dostępne: ", "no matching version (available: ")) + have + ")"));
+                    }
+                    v = tomlQuote(range);
+                } else {
+                    v = "{ ";
+                    for (size_t k = 0; k < spec.size(); k++) v += (k ? ", " : "") + spec[k].first + " = " + tomlQuote(spec[k].second);
+                    v += " }";
+                }
                 editDependency(text, section, name, &v);
             }
             writeAllFile(tomlPath, text);

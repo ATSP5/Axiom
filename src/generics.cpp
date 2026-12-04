@@ -284,7 +284,16 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
         if (isKind(bm->fn, Kind::Function))
             return Value::obj(std::make_shared<BoundMethodObj>(bm->self, specializeBound(bm->fn, binds)));
     }
-    // funkcje wbudowane (np. tensor.rand<f32>) — argumenty typu są w etapie 1 ignorowane
+    // funkcje wbudowane: tensor.rand<f32>, gpu.shared<f32, 256> — gdy funkcja przyjmuje argumenty typu
+    // (dane = tekst), dostaje kopię z nazwami typów w danych ("f32" / "f32,256"); pozostałe je ignorują
+    if (isKind(target, Kind::Builtin) && isKind(as<BuiltinObj>(target)->data, Kind::Str)) {
+        auto* b = as<BuiltinObj>(target);
+        std::string spec;
+        for (size_t i = 0; i < binds.size(); i++) spec += (i ? "," : "") + as<TypeAliasObj>(binds[i])->type->name;
+        auto nb = std::make_shared<BuiltinObj>(b->name, b->fn);
+        nb->data = mkStr(spec);
+        return Value::obj(nb);
+    }
     return target;
 }
 

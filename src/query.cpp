@@ -9,6 +9,15 @@
 
 namespace ax {
 
+// parallel(device = gpu) / .par(device = "gpu"): urządzenie zapytania
+static bool queryDeviceGpu(Interp& I, const Value& d) {
+    std::string dev = isKind(d, Kind::Module) ? as<ModuleObj>(d)->name : I.str(d);
+    if (dev == "gpu" || dev == "cuda") return true;
+    if (dev == "cpu") return false;
+    I.raise("ValueError", "nieznane urządzenie zapytania '" + dev + "' (cpu albo gpu)");
+}
+
+
 static int N(const char* s) { return intern(s); }
 
 Value Interp::makeQuery(const Value& source) {
@@ -36,8 +45,7 @@ Value Interp::evalQueryExpr(Node* qn, const EnvRef& env) {
             else if (k == "ordered") q->ordered = truthy(kv.second);
             else if (k == "chunk" || k == "merge" || k == "cancel") {}
             else if (k == "device") {
-                std::string dev = str(kv.second);
-                if (dev != "cpu") raise("NotImplementedError", "zapytania na urządzeniu '" + dev + "' będą dostępne w etapie 5 (GPU Runtime)");
+                q->gpu = queryDeviceGpu(*this, kv.second);
             } else raise("TypeError", "nieznana opcja parallel(): '" + k + "'");
         }
     }
@@ -466,7 +474,8 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
     if (!self.isObj()) { found = false; return Value(); }
     switch (self.o->kind) {
         case Kind::Instance: {
-            static int itn = N("__iter__"), nx = N("__next__");
+            static int itn = N("__iter__"), nx = N("__next__"), ga = N("__getattr__");
+            if (as<InstanceObj>(self)->cls->lookup(ga)) { found = false; return Value(); }   // atrybuty dynamiczne mają pierwszeństwo
             if (!findInstanceMethod(as<InstanceObj>(self), itn) && !findInstanceMethod(as<InstanceObj>(self), nx)) { found = false; return Value(); }
             break;
         }
@@ -559,7 +568,7 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
                 else if (k == "ordered") nq->ordered = truthy(kv.second);
                 else if (k == "chunk" || k == "merge" || k == "cancel") {}
                 else if (k == "device") {
-                    if (str(kv.second) != "cpu") raise("NotImplementedError", "zapytania na GPU będą dostępne w etapie 5 (GPU Runtime)");
+                    nq->gpu = queryDeviceGpu(*this, kv.second);
                 } else raise("TypeError", "par(): nieznana opcja '" + k + "'");
             }
             return Value::obj(nq);
@@ -573,6 +582,13 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
     }
 
     // ---------------------------------------------------- operatory kończące (materializacja)
+    // agregaty tensora bez etapów pośrednich: liczone na urządzeniu tensora (GPU: redukcja w kernelu)
+    if (gpuIsTensor(q->source) && q->steps.empty() && a.pos.empty() && a.kw.empty() &&
+        (m == QM::Sum || m == QM::Min || m == QM::Max || m == QM::Average || m == QM::Count || m == QM::Len)) {
+        if (m == QM::Count || m == QM::Len) return call(getAttr(q->source, intern("numel")), a);
+        const char* mn = m == QM::Sum ? "sum" : m == QM::Min ? "min" : m == QM::Max ? "max" : "mean";
+        return call(getAttr(q->source, intern(mn)), a);
+    }
     std::vector<Value> items = materialize(q);
     Value pred = opt(0, nullptr);
     switch (m) {

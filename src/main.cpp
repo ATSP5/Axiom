@@ -85,6 +85,9 @@ static void usage() {
             "  axiom lint [--fix] <file|dir...>  warnings about common mistakes (with fixes)\n"
             "  axiom new NAME | axiom init   create a project (axiom.toml, src/main.ax, tests/)\n"
             "  axiom add NAME --path DIR | --git URL [--tag T]   add a dependency; axiom remove NAME\n"
+            "  axiom add NAME[@RANGE]       add a dependency from the registry (e.g. json5@^1.2)\n"
+            "  axiom publish [--dry-run]    publish the project to the registry (AXIOM_REGISTRY, --registry DIR)\n"
+            "  axiom search [TEXT]          search packages in the registry\n"
             "  axiom install | update [NAME] | deps   install / update / list dependencies (axiom.lock)\n"
             "  axiom --version\n\n"
             "Options: --lang=en|pl (message language, also AXIOM_LANG).\n"
@@ -108,6 +111,9 @@ static void usage() {
         "  axiom lint [--fix] <plik|katalog...>  ostrzeżenia o typowych błędach (z poprawkami)\n"
         "  axiom new NAZWA | axiom init  utwórz projekt (axiom.toml, src/main.ax, tests/)\n"
         "  axiom add NAZWA --path KATALOG | --git URL [--tag T]   dodaj zależność; axiom remove NAZWA\n"
+        "  axiom add NAZWA[@ZAKRES]     dodaj zależność z rejestru (np. json5@^1.2)\n"
+        "  axiom publish [--dry-run]    opublikuj projekt w rejestrze (AXIOM_REGISTRY, --registry KATALOG)\n"
+        "  axiom search [TEKST]         szukaj pakietów w rejestrze\n"
         "  axiom install | update [NAZWA] | deps   instalacja / aktualizacja / lista zależności (axiom.lock)\n"
         "  axiom --version\n\n"
         "Opcje: --lang=pl|en (język komunikatów, także AXIOM_LANG).\n"
@@ -707,7 +713,8 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
     if (cmd == "--version" || cmd == "-v" || cmd == "version") { std::printf("%s\n", kVersion); return 0; }
     if (cmd == "--help" || cmd == "-h" || cmd == "help") { usage(); return 0; }
     std::vector<std::string> rest(args.begin() + 1, args.end());
-    if (cmd == "new" || cmd == "init" || cmd == "add" || cmd == "remove" || cmd == "install" || cmd == "update" || cmd == "deps")
+    if (cmd == "new" || cmd == "init" || cmd == "add" || cmd == "remove" || cmd == "install" || cmd == "update" || cmd == "deps" ||
+        cmd == "publish" || cmd == "search")
         return toolPkg(I, cmd, rest);
     if (cmd == "prof") {   // axiom prof [--top N] [--sort total|self|calls] plik.ax [arg...]
         size_t top = 25;

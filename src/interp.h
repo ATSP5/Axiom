@@ -348,6 +348,12 @@ Value matrixComplex(Interp& I, const Value& re, const Value& im);   // complex(A
 bool matrixIsComplex(const Value& v);
 void installMatrix(Interp& I, const EnvRef& builtins);
 void installJit(Interp& I, const EnvRef& builtins);   // jit.cpp
+void installGpu(Interp& I, const EnvRef& builtins);   // gpu.cpp
+void installPython(Interp& I, const EnvRef& builtins);   // pybridge.cpp
+Value pyImport(Interp& I, const std::string& name);       // import py "moduł" as m
+bool gpuIsTensor(const Value& v);
+Value gpuTensorElements(Interp& I, const Value& t);
+Value gpuTensorFrom(Interp& I, const Value& src, bool toGpu);
 void installCompat(Interp& I, const EnvRef& builtins);    // compat.cpp
 Value strPercent(Interp& I, const Value& fmt, const Value& arg);
 std::string printfFormat(Interp& I, const std::string& fmt, const std::vector<Value>& args, const Value* mapping, const char* what);

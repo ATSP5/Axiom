@@ -15,7 +15,9 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
+#include "pool.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -36,7 +38,19 @@ namespace {
 struct AxMatH { double* d; int64_t r, c; void* h; };
 struct AxArrH { void* p; int64_t n; };
 union AxValH { int64_t i; double f; AxMatH m; AxArrH a; };
-struct AxCtxH { int err; char msg[256]; void* host; void (*mat_new)(AxCtxH*, int64_t, int64_t, double, AxMatH*); };
+// Kontekst wywołania: błąd (kod + komunikat), dane hosta i usługi hosta dla kodu natywnego (C++ i LLVM):
+// tworzenie macierzy, zgłaszanie błędu (bezpieczne wątkowo), pula wątków (etap 4), funkcje matematyczne.
+struct AxCtxH;
+using AxBodyH = void (*)(void* env, int64_t k0, int64_t k1, int32_t chunk);
+struct AxCtxH {
+    int err; char msg[256]; void* host;
+    void (*mat_new)(AxCtxH*, int64_t, int64_t, double, AxMatH*);
+    void (*raise)(AxCtxH*, int32_t kind, const char* fmt, int64_t a);
+    int32_t (*nthreads)(AxCtxH*, int64_t n);
+    void (*parfor)(AxCtxH*, int64_t n, int32_t chunks, AxBodyH body, void* env);
+    double (*const* math1)(double);
+    double (*const* math2)(double, double);
+};
 using JitFnPtr = int (*)(AxCtxH*, const AxValH*, const AxValH*, AxValH*);
 
 const char* kPrelude1 = R"AXP(
@@ -45,9 +59,9 @@ const char* kPrelude1 = R"AXP(
 #include <cstring>
 #include <cstdio>
 #ifdef AX_PARALLEL
-#include <thread>
 #include <vector>
 #include <atomic>
+#include <type_traits>
 #endif
 #ifdef _WIN32
 #define AX_EXPORT extern "C" __declspec(dllexport)
@@ -60,7 +74,11 @@ struct AxMat { double* d; int64_t r, c; void* h; };
 struct AxArrF { double* p; int64_t n; };
 struct AxArrI { int64_t* p; int64_t n; };
 union AxVal { int64_t i; double f; AxMat m; AxArrF af; AxArrI ai; };
-struct AxCtx { int err; char msg[256]; void* host; void (*mat_new)(AxCtx*, int64_t, int64_t, double, AxMat*); };
+struct AxCtx;
+typedef void (*AxBody)(void*, int64_t, int64_t, int32_t);
+struct AxCtx { int err; char msg[256]; void* host; void (*mat_new)(AxCtx*, int64_t, int64_t, double, AxMat*);
+               void (*raise)(AxCtx*, int32_t, const char*, int64_t); int32_t (*nthreads)(AxCtx*, int64_t);
+               void (*parfor)(AxCtx*, int64_t, int32_t, AxBody, void*); double (*const* math1)(double); double (*const* math2)(double, double); };
 struct AxErr { int kind; char msg[256]; };
 [[noreturn]] static void ax_throw(int kind, const char* fmt, long long a = 0) { AxErr e; e.kind = kind; snprintf(e.msg, sizeof e.msg, fmt, a); throw e; }
 static inline double ax_div(double a, double b) { if (b == 0) ax_throw(1, "dzielenie przez zero"); return a / b; }
@@ -97,22 +115,25 @@ template <class A> static inline auto& ax_el(const A& a, int64_t i) { if (i < 0)
 static inline int64_t ax_len(const AxMat& m) { return (m.r == 1 || m.c == 1) ? m.r * m.c : m.r; }
 static inline AxMat ax_newmat(AxCtx* ctx, int64_t r, int64_t c, double fill) { if (r < 0 || c < 0) ax_throw(3, "wymiary nie mogą być ujemne"); AxMat m; m.h = nullptr; ctx->mat_new(ctx, r, c, fill, &m); if (!m.h) ax_throw(6, "nie można utworzyć macierzy"); return m; }
 #ifdef AX_PARALLEL
-static inline int ax_nthreads(int64_t n) { unsigned h = std::thread::hardware_concurrency(); if (h == 0) h = 1; int64_t t = (int64_t)h < n ? (int64_t)h : n; return (int)(t < 1 ? 1 : t); }
-template <class F> static void ax_parfor(int64_t n, int T, F&& body) {
+static inline int ax_nthreads(AxCtx* ctx, int64_t n) { return (int)ctx->nthreads(ctx, n); }
+// parallel for: fragmenty zakresu wykonuje pula wątków hosta (Parallel Runtime); wyjątek z fragmentu
+// jest zapamiętywany (pierwszy wygrywa) i zgłaszany po zakończeniu pętli
+template <class F> struct AxParEnv { F* body; AxErr err; std::atomic<bool> failed{false}; };
+template <class F> static void ax_par_tramp(void* p, int64_t k0, int64_t k1, int32_t chunk) {
+    auto* e = (AxParEnv<F>*)p;
+    if (e->failed.load(std::memory_order_relaxed)) return;
+    try { (*e->body)(k0, k1, (int)chunk); }
+    catch (AxErr& x) { if (!e->failed.exchange(true)) e->err = x; }
+    catch (...) { if (!e->failed.exchange(true)) { e->err.kind = 6; snprintf(e->err.msg, sizeof e->err.msg, "błąd w wątku parallel for"); } }
+}
+template <class F> static void ax_parfor(AxCtx* ctx, int64_t n, int T, F&& body) {
     if (T <= 1 || n < 2) { body((int64_t)0, n, 0); return; }
-    AxErr err; err.kind = 0; err.msg[0] = 0;
-    std::atomic<bool> failed{false};
-    auto run = [&](int64_t k0, int64_t k1, int tid) {
-        try { body(k0, k1, tid); }
-        catch (AxErr& e) { if (!failed.exchange(true)) err = e; }
-        catch (...) { if (!failed.exchange(true)) { err.kind = 6; snprintf(err.msg, sizeof err.msg, "błąd w wątku parallel for"); } }
-    };
-    int64_t chunk = (n + T - 1) / T;
-    std::vector<std::thread> th;
-    for (int t = 1; t < T; t++) { int64_t k0 = t * chunk, k1 = k0 + chunk < n ? k0 + chunk : n; if (k0 >= k1) break; th.emplace_back(run, k0, k1, t); }
-    run(0, chunk < n ? chunk : n, 0);
-    for (auto& x : th) x.join();
-    if (failed) throw err;
+    using FB = typename std::remove_reference<F>::type;
+    AxParEnv<FB> env;
+    env.body = &body;
+    env.err.kind = 0; env.err.msg[0] = 0;
+    ctx->parfor(ctx, n, (int32_t)T, &ax_par_tramp<FB>, &env);
+    if (env.failed) throw env.err;
 }
 #endif
 #define AX_TRY try {
@@ -127,11 +148,12 @@ const char* errorClass(int kind) {
         case 4: return "OverflowError";
         case 5: return "TypeError";
         case 7: return "AssertionError";
+        case 8: return "QueryError";
         default: return "RuntimeError";
     }
 }
 int errorKind(const std::string& cls) {
-    for (int k = 1; k <= 7; k++) if (cls == errorClass(k) && k != 6) return k;
+    for (int k = 1; k <= 8; k++) if (cls == errorClass(k) && k != 6) return k;
     if (cls == "RuntimeError" || cls == "Exception") return 6;
     return 0;
 }
@@ -445,7 +467,228 @@ struct Gen {
         nope(cal, "wywołanie tego rodzaju (metoda obiektu / wyrażenie)");
     }
 
+
+    // ---- fuzja zapytań (etap 3): źródło.where(...).select(...)...agregat() -> jedna pętla w kodzie natywnym.
+    // Źródła: List<f64>, List<int>, zakresy (a to b, range(...)); Matrix tylko dla sum / min / max bez etapów.
+    // Etapy: where, select, take, skip, par, seq; agregaty: sum, count, min, max, average, any, all, first.
+    // Z .par() (bez take / skip) fragmenty pętli wykonuje pula wątków, a wyniki częściowe są łączone.
+    static bool queryStage(const std::string& m) { return m == "where" || m == "select" || m == "take" || m == "skip" || m == "par" || m == "seq"; }
+    static bool queryAgg(const std::string& m) {
+        return m == "sum" || m == "count" || m == "min" || m == "max" || m == "average" || m == "any" || m == "all" || m == "first";
+    }
+    // wartość lambdy x => wyrażenie dla argumentu `arg`; deklaracja parametru trafia do `pre`
+    Ex applyLambda(Node* lam, const Ex& arg, std::string& pre, Node* at) {
+        if (lam->k != NK::Lambda || !lam->fn || !lam->fn->exprBody || lam->fn->params.size() != 1 ||
+            lam->fn->params[0].kind != ParamKind::Normal || lam->fn->params[0].deflt)
+            nope(at, "w zapytaniu @jit argumentem musi być lambda jednoargumentowa z wyrażeniem (x => ...)");
+        scopes.emplace_back();
+        LVar* v = declare(lam, lam->fn->params[0].name);
+        { JT nt = unify(v->t, arg.t == JT::Bool ? JT::Bool : arg.t, at); if (nt != v->t) { v->t = nt; tu.changed = true; } }
+        if (v->t != JT::None && arg.t != JT::None) pre += std::string(ctype(v->t)) + " " + v->c + " = " + conv(arg, v->t, at).c + "; ";
+        Ex r = expr(lam->fn->body);
+        scopes.pop_back();
+        if (arg.t == JT::None) r.t = JT::None;
+        return r;
+    }
+    bool fuse(Node* e, Ex& out) {
+        Node* cal = e->a;
+        if (cal->k != NK::Attr || cal->flag) return false;
+        std::string agg = nameOf(cal->name);
+        if (!queryAgg(agg)) return false;
+        std::vector<Node*> stages;
+        Node* x = cal->a;
+        while (x->k == NK::Call && x->a->k == NK::Attr && !x->a->flag && queryStage(nameOf(x->a->name))) { stages.push_back(x); x = x->a->a; }
+        std::reverse(stages.begin(), stages.end());
+        Node* src = x;
+        if (src->k == NK::Name && !lookup(src->name)) {
+            EnvRef w;
+            Value v;
+            if (findOuter(src->name, w, v) && isKind(v, Kind::Module)) return false;
+        }
+        for (Node* a : e->list) if (a->k != NK::ArgPos) nope(e, "argumenty nazwane w zapytaniu @jit");
+        // źródło
+        std::string setup, elem, n;
+        JT et = JT::None;
+        bool isRange = src->k == NK::Range || (src->k == NK::Call && src->a->k == NK::Name && nameOf(src->a->name) == "range" && !lookup(src->a->name));
+        if (isRange) {
+            if (src->k == NK::Range) {
+                if (!src->flag) nope(e, "zakres bez końca w zapytaniu");
+                Ex a = expr(src->a), b = expr(src->b);
+                Ex st = src->c ? expr(src->c) : Ex{ilit(1), JT::I64, true, 1};
+                for (auto* q : {&a, &b, &st}) { if (q->t == JT::None) { out = Ex{"0", JT::None}; return true; } if (!isNum(q->t)) nope(e, "granice zakresu muszą być liczbami"); }
+                if (a.t == JT::F64 || b.t == JT::F64 || st.t == JT::F64) {
+                    setup = "const double lo_ = " + conv(a, JT::F64, e).c + ", hi_ = " + conv(b, JT::F64, e).c + ", st_ = " + conv(st, JT::F64, e).c +
+                            "; const int64_t n_ = ax_frange_n(lo_, hi_, st_); ";
+                    elem = "ax_frange_x(lo_, hi_, st_, k_, n_)";
+                    et = JT::F64;
+                } else {
+                    setup = "const int64_t lo_ = " + conv(a, JT::I64, e).c + ", st_ = " + conv(st, JT::I64, e).c + "; const int64_t n_ = ax_count_incl(lo_, " +
+                            conv(b, JT::I64, e).c + ", st_); ";
+                    elem = "(lo_ + k_ * st_)";
+                    et = JT::I64;
+                }
+            } else {
+                std::vector<Ex> as_;
+                for (Node* a : src->list) { if (a->k != NK::ArgPos) nope(e, "argumenty range()"); as_.push_back(expr(a->a)); }
+                if (as_.empty() || as_.size() > 3) nope(e, "argumenty range()");
+                for (auto& q : as_) { if (q.t == JT::None) { out = Ex{"0", JT::None}; return true; } q = conv(q, JT::I64, e); }
+                setup = "const int64_t lo_ = " + (as_.size() == 1 ? ilit(0) : as_[0].c) + ", st_ = " + (as_.size() == 3 ? as_[2].c : ilit(1)) +
+                        "; const int64_t n_ = ax_count_excl(lo_, " + (as_.size() == 1 ? as_[0].c : as_[1].c) + ", st_); ";
+                elem = "(lo_ + k_ * st_)";
+                et = JT::I64;
+            }
+        } else {
+            Ex s = expr(src);
+            if (s.t == JT::None) { out = Ex{"0", JT::None}; return true; }
+            if (s.t == JT::ArrF || s.t == JT::ArrI) {
+                setup = std::string("const ") + ctype(s.t) + " src_ = " + s.c + "; const int64_t n_ = src_.n; ";
+                elem = "src_.p[k_]";
+                et = s.t == JT::ArrF ? JT::F64 : JT::I64;
+            } else if (s.t == JT::Mat) {
+                if (!stages.empty() || (agg != "sum" && agg != "min" && agg != "max") || !e->list.empty()) nope(e, "zapytanie na macierzy (w @jit: A.sum(), A.min(), A.max())");
+                setup = "const AxMat src_ = " + s.c + "; const int64_t n_ = src_.r * src_.c; ";
+                elem = "src_.d[k_]";
+                et = JT::F64;
+            } else return false;
+        }
+        // etapy
+        bool par = false, positional = false;
+        std::string pre = setup, loop;   // loop: treść pętli przed krokiem agregatu
+        Ex cur{"v0_", et};
+        loop = std::string(ctype(et)) + " v0_ = " + elem + "; ";
+        int sel = 0;
+        for (Node* st : stages) {
+            std::string m = nameOf(st->a->name);
+            if (m == "par") { if (!st->list.empty()) nope(e, ".par(...) z opcjami w @jit"); par = true; continue; }
+            if (m == "seq") { par = false; continue; }
+            if (st->list.size() != 1 || st->list[0]->k != NK::ArgPos) nope(e, m + "() wymaga jednego argumentu");
+            Node* arg = st->list[0]->a;
+            if (m == "take" || m == "skip") {
+                positional = true;
+                Ex c = expr(arg);
+                if (c.t == JT::None) { out = Ex{"0", JT::None}; return true; }
+                std::string var = fresh(m == "take" ? "tk" : "sk");
+                pre += "const int64_t " + var + " = " + conv(c, JT::I64, e).c + "; int64_t " + var + "c = 0; ";
+                if (m == "take") loop += "if (" + var + "c >= " + var + ") break; " + var + "c++; ";
+                else loop += "if (" + var + "c < " + var + ") { " + var + "c++; continue; } ";
+                continue;
+            }
+            std::string lp;
+            Ex r = applyLambda(arg, cur, lp, e);
+            if (r.t == JT::None) { out = Ex{"0", JT::None}; return true; }
+            loop += lp;
+            if (m == "where") loop += "if (!(" + truthy(r, e) + ")) continue; ";
+            else {
+                if (!isNum(r.t)) nope(e, "select() w @jit musi dawać liczbę");
+                std::string v = "v" + std::to_string(++sel) + "_";
+                loop += std::string(ctype(r.t)) + " " + v + " = " + r.c + "; ";
+                cur = Ex{v, r.t};
+            }
+        }
+        if (par && positional) nope(e, "take / skip w zapytaniu równoległym (wykona interpreter)");
+        if (par && agg == "first") par = false;   // first: kolejność ma znaczenie
+        if (parDepth >= 0) par = false;           // wewnątrz parallel for: sekwencyjnie
+        // agregat (opcjonalna lambda: selektor dla sum / min / max / average, predykat dla count / any / all / first)
+        if (e->list.size() > 1) nope(e, agg + "() w @jit przyjmuje najwyżej jedną lambdę");
+        if (agg == "all" && e->list.empty()) nope(e, "all() wymaga predykatu");
+        Ex val = cur;
+        std::string step;
+        if (!e->list.empty()) {
+            std::string lp;
+            Ex r = applyLambda(e->list[0]->a, cur, lp, e);
+            if (r.t == JT::None) { out = Ex{"0", JT::None}; return true; }
+            loop += lp;
+            if (agg == "sum" || agg == "min" || agg == "max" || agg == "average") {
+                if (!isNum(r.t)) nope(e, agg + "() w @jit: selektor musi dawać liczbę");
+                std::string v = "v" + std::to_string(++sel) + "_";
+                loop += std::string(ctype(r.t)) + " " + v + " = " + r.c + "; ";
+                val = Ex{v, r.t};
+            } else if (agg == "all") step = "if (!(" + truthy(r, e) + ")) { r_ = false; break; } ";
+            else loop += "if (!(" + truthy(r, e) + ")) continue; ";
+        }
+        if (!isNum(val.t)) nope(e, "zapytanie @jit na elementach nieliczbowych");
+        JT vt = val.t == JT::Bool ? JT::I64 : val.t;
+        std::string V = conv(val, vt, e).c, VT = ctype(vt);
+        // stan agregatu: deklaracje (init), krok, łączenie wyniku fragmentu `p` (merge) i wynik
+        struct St { std::string type, name, init; };
+        std::vector<St> state;
+        std::string merge, result;
+        JT rt;
+        if (agg == "sum") {
+            state = {{VT, "s_", vt == JT::F64 ? "0.0" : "0"}};
+            step = "s_ += " + V + "; ";
+            merge = "s_ += P(s_); ";
+            result = "return s_;";
+            rt = vt;
+        } else if (agg == "count") {
+            state = {{"int64_t", "c_", "0"}};
+            step = "c_++; ";
+            merge = "c_ += P(c_); ";
+            result = "return c_;";
+            rt = JT::I64;
+        } else if (agg == "average") {
+            state = {{"double", "s_", "0.0"}, {"int64_t", "c_", "0"}};
+            step = "s_ += (double)(" + V + "); c_++; ";
+            merge = "s_ += P(s_); c_ += P(c_); ";
+            result = "if (c_ == 0) ax_throw(3, \"average() pustej sekwencji\"); return s_ / (double)c_;";
+            rt = JT::F64;
+        } else if (agg == "min" || agg == "max") {
+            const char* cmp = agg == "min" ? " < " : " > ";
+            state = {{VT, "b_", vt == JT::F64 ? "0.0" : "0"}, {"bool", "h_", "false"}};
+            std::string t = fresh("x");
+            step = "{ const " + VT + " " + t + " = " + V + "; if (!h_ || " + t + cmp + "b_) { b_ = " + t + "; h_ = true; } } ";
+            merge = "if (P(h_) && (!h_ || P(b_)" + std::string(cmp) + "b_)) { b_ = P(b_); h_ = true; } ";
+            result = "if (!h_) ax_throw(3, \"" + agg + "() pustej sekwencji\"); return b_;";
+            rt = vt;
+        } else if (agg == "any") {
+            state = {{"bool", "r_", "false"}};
+            step = "r_ = true; break; ";
+            merge = "r_ = r_ || P(r_); ";
+            result = "return r_;";
+            rt = JT::Bool;
+        } else if (agg == "all") {
+            state = {{"bool", "r_", "true"}};
+            merge = "r_ = r_ && P(r_); ";
+            result = "return r_;";
+            rt = JT::Bool;
+        } else {   // first
+            state = {{VT, "f_", vt == JT::F64 ? "0.0" : "0"}, {"bool", "h_", "false"}};
+            step = "f_ = " + V + "; h_ = true; break; ";
+            result = "if (!h_) ax_throw(8, \"first(): brak pasującego elementu\"); return f_;";
+            rt = vt;
+        }
+        std::string decl;
+        for (auto& s : state) decl += s.type + " " + s.name + " = " + s.init + "; ";
+        std::string body = "for (int64_t k_ = K0; k_ < K1; k_++) { " + loop + step + "} ";
+        std::string c = "([&]() -> " + std::string(ctype(rt)) + " { " + pre;
+        if (!par) {
+            std::string b = body;
+            b.replace(b.find("K0"), 2, "0");
+            b.replace(b.find("K1"), 2, "n_");
+            c += decl + b + result;
+        } else {
+            tu.parallel = true;
+            c += "const int T_ = ax_nthreads(ctx, n_); ";
+            for (auto& s : state) c += "std::vector<" + std::string(s.type == "bool" ? "char" : s.type) + "> p" + s.name + "((size_t)T_, " + s.init + "); ";
+            std::string b = body;
+            b.replace(b.find("K0"), 2, "k0_");
+            b.replace(b.find("K1"), 2, "k1_");
+            c += "ax_parfor(ctx, n_, T_, [&](int64_t k0_, int64_t k1_, int t_) { " + decl + b;
+            for (auto& s : state) c += "p" + s.name + "[(size_t)t_] = " + s.name + "; ";
+            c += "}); " + decl + "for (int t_ = 0; t_ < T_; t_++) { ";
+            std::string mg = merge;
+            for (auto& s : state) {
+                std::string from = "P(" + s.name + ")", to = "p" + s.name + "[(size_t)t_]";
+                for (size_t pos; (pos = mg.find(from)) != std::string::npos;) mg.replace(pos, from.size(), to);
+            }
+            c += mg + "} " + result;
+        }
+        out = Ex{c + " }())", rt};
+        return true;
+    }
+
     Ex call(Node* e) {
+        if (Ex fused; fuse(e, fused)) return fused;
         Value fv = resolveCallee(e->a);
         std::vector<Node*> argn;
         for (Node* a : e->list) {
@@ -779,7 +1022,7 @@ struct Gen {
             if (parDepth >= 0) nope(s, "zagnieżdżone parallel for");
             tu.parallel = true;
             std::string T = fresh("T");
-            line("const int " + T + " = ax_nthreads(" + r.n + ");");
+            line("const int " + T + " = ax_nthreads(ctx, " + r.n + ");");
             struct Red { int name; LVar* outer; LVar* shadow; std::string store; };
             std::vector<Red> reds;
             const std::string& rop = s->s;
@@ -801,7 +1044,7 @@ struct Gen {
             for (auto& rd : reds) if (rd.outer->t != JT::None)
                 line("std::vector<" + std::string(rd.outer->t == JT::F64 ? "double" : "int64_t") + "> " + rd.store + "((size_t)" + T + ", " + identity(rd.outer->t == JT::Bool ? JT::I64 : rd.outer->t) + ");");
             std::string k0 = fresh("k"), k1 = fresh("k"), tid = fresh("tid");
-            line("ax_parfor(" + r.n + ", " + T + ", [&](int64_t " + k0 + ", int64_t " + k1 + ", int " + tid + ") {");
+            line("ax_parfor(ctx, " + r.n + ", " + T + ", [&](int64_t " + k0 + ", int64_t " + k1 + ", int " + tid + ") {");
             ind++;
             int savedPar = parDepth, savedLoop = parLoopDepth;
             scopes.emplace_back();
@@ -1276,10 +1519,14 @@ bool compileNative(Interp& I, const std::string& src, bool fast, std::string& li
 
 namespace {
 
+#include "jit_llvm.inl"
+
 // ======================================================================= funkcje @jit w czasie wykonania
 struct Compiled {
     bool ok = false;
     std::string why;
+    std::string backend;    // "llvm-orc", "llvm-clang", "c++"
+    std::string llvmNote;   // dlaczego nie LLVM (gdy użyto backendu C++)
     JitFnPtr fn = nullptr, mapFn = nullptr;
     std::vector<JT> pt;
     JT ret = JT::Void;
@@ -1290,7 +1537,10 @@ struct JitEntry {
     Value fnVal;
     FunctionObj* f = nullptr;
     bool strict = false, check = true, fast = false, elementwise = false;
+    std::string backend;   // preferencja z @jit(backend = ...): "", "llvm", "c++"
     std::map<std::string, Compiled> variants;
+    std::vector<JT> lastTypes;
+    std::vector<bool> lastMapped;
     std::string lastStatus = "jeszcze nie wywołana";
 };
 
@@ -1317,6 +1567,40 @@ void hostMatNew(AxCtxH* ctx, int64_t r, int64_t c, double fill, AxMatH* out) {
     out->d = mo->d.data(); out->r = r; out->c = c; out->h = mo;
 }
 
+// ---- usługi hosta dla kodu natywnego (wspólne dla backendów C++ i LLVM)
+std::mutex g_raiseMu;
+void hostRaise(AxCtxH* ctx, int32_t kind, const char* fmt, int64_t a) {
+    std::lock_guard<std::mutex> g(g_raiseMu);
+    if (ctx->err) return;   // pierwszy błąd wygrywa (także z wielu wątków parallel for)
+    std::snprintf(ctx->msg, sizeof ctx->msg, fmt, (long long)a);
+    ctx->err = kind ? kind : 6;
+}
+int32_t hostNThreads(AxCtxH*, int64_t n) { return (int32_t)pool::chunksFor(n); }
+void hostParfor(AxCtxH*, int64_t n, int32_t chunks, AxBodyH body, void* env) {
+    pool::parallelFor(n, chunks, [&](int64_t k0, int64_t k1, int c) { body(env, k0, k1, (int32_t)c); });
+}
+// kolejność musi odpowiadać tablicom w generatorze LLVM (kMath1 / kMath2)
+double (*const g_math1[])(double) = {
+    [](double x) { return std::sin(x); },  [](double x) { return std::cos(x); },  [](double x) { return std::tan(x); },
+    [](double x) { return std::asin(x); }, [](double x) { return std::acos(x); }, [](double x) { return std::atan(x); },
+    [](double x) { return std::sinh(x); }, [](double x) { return std::cosh(x); }, [](double x) { return std::tanh(x); },
+    [](double x) { return std::exp(x); },  [](double x) { return std::log(x); },  [](double x) { return std::log10(x); },
+    [](double x) { return std::log2(x); }, [](double x) { return std::floor(x); }, [](double x) { return std::ceil(x); },
+    [](double x) { return std::trunc(x); }};
+double (*const g_math2[])(double, double) = {
+    [](double a, double b) { return std::fmod(a, b); }, [](double a, double b) { return std::pow(a, b); },
+    [](double a, double b) { return std::atan2(a, b); }, [](double a, double b) { return std::hypot(a, b); }};
+void initCtx(AxCtxH& ctx, void* host) {
+    ctx = AxCtxH{};
+    ctx.host = host;
+    ctx.mat_new = hostMatNew;
+    ctx.raise = hostRaise;
+    ctx.nthreads = hostNThreads;
+    ctx.parfor = hostParfor;
+    ctx.math1 = g_math1;
+    ctx.math2 = g_math2;
+}
+
 JT runtimeType(const Value& v) {
     if (v.isBool()) return JT::Bool;
     if (v.isInt()) return JT::I64;
@@ -1334,6 +1618,50 @@ JT runtimeType(const Value& v) {
     return JT::None;
 }
 
+std::string backendPreference(JitEntry* e) {
+    std::string p = e && !e->backend.empty() ? e->backend : "";
+    if (p.empty()) if (const char* b = std::getenv("AXIOM_BACKEND")) p = b;
+    for (auto& ch : p) ch = (char)std::tolower((unsigned char)ch);
+    if (p == "cxx" || p == "cpp" || p == "msvc") p = "c++";
+    if (p != "llvm" && p != "c++") p = "auto";
+    return p;
+}
+bool llvmUsable() { return llvmApi().ok || !clangPath().empty(); }
+
+bool tryLlvm(Interp& I, TU& tu, Fn* root, const std::vector<bool>& mapped, bool anyMapped, const std::string& title, Compiled& c, std::string& why) {
+    if (!llvmUsable()) { why = llvmApi().why; return false; }
+    std::string ir, sfx;
+    try {
+        ir = llvmModule(tu, root, mapped, title, sfx);
+    } catch (NotCompilable& nc) {
+        why = "LLVM: " + nc.why + (nc.line ? " (linia " + std::to_string(nc.line) + ")" : "");
+        return false;
+    }
+    if (std::getenv("AXIOM_JIT_KEEP")) writeAllFile(toUtf8(fs::u8path(jitCacheDir(I)) / ("axllvm_" + sfx + ".ll")), ir);
+    std::vector<std::string> names{"axj_entry_" + sfx};
+    if (anyMapped) names.push_back("axj_map_" + sfx);
+    std::vector<void*> addr;
+    std::string err;
+    if (llvmApi().ok && llvmOrcCompile(ir, sfx, names, addr, err)) c.backend = "llvm-orc";
+    else {
+        std::string lib, err2;
+        if (!llvmClangCompile(I, ir, lib, err2)) { why = err.empty() ? err2 : err + "; " + err2; return false; }
+        void* h = loadNativeLibrary(lib);
+        if (!h) { why = "nie można załadować " + lib; return false; }
+        addr.clear();
+        for (auto& n : names) addr.push_back(nativeSymbol(h, n));
+        c.backend = "llvm-clang";
+    }
+    for (void* a : addr) if (!a) { why = "brak punktu wejścia w module LLVM"; return false; }
+    c.fn = (JitFnPtr)addr[0];
+    if (anyMapped) c.mapFn = (JitFnPtr)addr[1];
+    c.pt = root->pt;
+    c.ret = root->ret;
+    c.globals = tu.globals;
+    c.ok = true;
+    return true;
+}
+
 // Buduje i kompiluje jednostkę dla funkcji o danych typach parametrów.
 Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::vector<bool>& mapped) {
     Compiled c;
@@ -1348,6 +1676,15 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
             tu.parallel = true;
             if (root->ret != JT::F64 && root->ret != JT::I64 && root->ret != JT::Bool) throw NotCompilable{"funkcja elementowa musi zwracać liczbę", 0};
         }
+        // backend LLVM (etap 2): ORC w procesie albo clang; przy braku LLVM lub nieobsługiwanej konstrukcji — C++
+        std::string pref = backendPreference(e);
+        if (pref != "c++") {
+            std::string why;
+            if (tryLlvm(I, tu, root, mapped, anyMapped, e->f->decl->name, c, why)) return c;
+            c.llvmNote = why;
+            if (pref == "llvm" && !cxxAvailable()) { c.why = why; return c; }
+        }
+        c.backend = "c++";
         std::string src = "// Axiom @jit: " + e->f->decl->name + "\n";
         if (!tu.check) src += "#define AX_NOCHECK\n";
         if (tu.parallel) src += "#define AX_PARALLEL\n";
@@ -1387,8 +1724,8 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
         src += "\n    return 0;\n    AX_CATCH\n}\n";
         if (anyMapped) {
             src += "AX_EXPORT int axj_map(AxCtx* ctx, const AxVal* G, const AxVal* a, AxVal* r) {\n    AX_TRY\n"
-                   "    const int64_t n = r->m.r * r->m.c;\n    const int T = n < 2048 ? 1 : ax_nthreads(n);\n"
-                   "    ax_parfor(n, T, [&](int64_t k0, int64_t k1, int) { for (int64_t k = k0; k < k1; k++) r->m.d[k] = (double)" +
+                   "    const int64_t n = r->m.r * r->m.c;\n    const int T = n < 2048 ? 1 : ax_nthreads(ctx, n);\n"
+                   "    ax_parfor(ctx, n, T, [&](int64_t k0, int64_t k1, int) { for (int64_t k = k0; k < k1; k++) r->m.d[k] = (double)" +
                    root->cname + "(ctx, G" + argList(true) + "); });\n    return 0;\n    AX_CATCH\n}\n";
         }
         std::string lib, err;
@@ -1476,6 +1813,8 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
     if (it == e->variants.end()) {
         Compiled c = build(I, e, types, mapped);
         e->lastStatus = c.ok ? "native" : "interpreter: " + c.why;
+        e->lastTypes = types;
+        e->lastMapped = mapped;
         if (!c.ok && e->strict) I.raise("TypeError", "@jit(strict = true): funkcji '" + d->name + "' nie można skompilować: " + c.why);
         it = e->variants.emplace(key, std::move(c)).first;
     }
@@ -1499,9 +1838,8 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
         return out;
     }
     CallState st{&I, {}};
-    AxCtxH ctx{};
-    ctx.host = &st;
-    ctx.mat_new = hostMatNew;
+    AxCtxH ctx;
+    initCtx(ctx, &st);
     std::vector<AxValH> av(args.size() + 1), gv(c.globals.size() + 1);
     std::vector<std::vector<double>> fbuf;
     std::vector<std::vector<int64_t>> ibuf;
@@ -1562,7 +1900,7 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
 }
 
 // @jit / @aot / @parallel / @elementwise jako dekoratory: z opcjami lub bez.
-Value makeJit(Interp& I, const Value& fn, const std::string& kind, bool strict, bool check, bool fast) {
+Value makeJit(Interp& I, const Value& fn, const std::string& kind, bool strict, bool check, bool fast, const std::string& backend = "") {
     if (!isKind(fn, Kind::Function)) {
         if (entryOf(fn)) return fn;
         I.raise("TypeError", "@" + kind + " można zastosować tylko do funkcji");
@@ -1579,6 +1917,7 @@ Value makeJit(Interp& I, const Value& fn, const std::string& kind, bool strict, 
     e->check = check;
     e->fast = fast;
     e->elementwise = kind == "parallel" || kind == "elementwise";
+    e->backend = backend;
     g_entries.push_back(std::move(e));
     JitEntry* raw = g_entries.back().get();
     auto b = std::make_shared<BuiltinObj>(f->decl->name, jitInvoke);
@@ -1596,6 +1935,8 @@ Value makeJit(Interp& I, const Value& fn, const std::string& kind, bool strict, 
         }
         Compiled c = build(I, raw, types, mapped);
         raw->lastStatus = c.ok ? "native" : "interpreter: " + c.why;
+        raw->lastTypes = types;
+        raw->lastMapped = mapped;
         if (!c.ok) I.raise("TypeError", "@aot: funkcji '" + f->decl->name + "' nie można skompilować: " + c.why);
         raw->variants.emplace(key, std::move(c));
     }
@@ -1607,19 +1948,25 @@ Value jitDecorator(Interp& I, Value self, Args& a) {
     if (a.pos.size() == 1 && a.kw.empty()) return makeJit(I, a.pos[0], kind, false, true, false);
     if (!a.pos.empty()) I.raise("TypeError", "@" + kind + ": opcje podaje się przez nazwę, np. @" + kind + "(strict = true)");
     bool strict = false, check = true, fast = false;
+    std::string backend;
     for (auto& kv : a.kw) {
         const std::string& k = nameOf(kv.first);
         if (k == "strict") strict = I.truthy(kv.second);
         else if (k == "check") check = I.truthy(kv.second);
         else if (k == "fast") fast = I.truthy(kv.second);
-        else I.raise("TypeError", "@" + kind + ": nieznana opcja '" + k + "' (strict, check, fast)");
+        else if (k == "backend") {
+            backend = I.str(kv.second);
+            if (backend == "cxx" || backend == "cpp") backend = "c++";
+            if (backend != "llvm" && backend != "c++" && backend != "auto") I.raise("ValueError", "@" + kind + ": backend musi być \"llvm\", \"c++\" albo \"auto\"");
+            if (backend == "auto") backend.clear();
+        } else I.raise("TypeError", "@" + kind + ": nieznana opcja '" + k + "' (strict, check, fast, backend)");
     }
     auto b = std::make_shared<BuiltinObj>(kind, [](Interp& I2, Value s, Args& b2) -> Value {
         argCount(I2, b2, 1, 1, "dekorator");
         auto* t = as<TupleObj>(s);
-        return makeJit(I2, b2.pos[0], as<StrObj>(t->items[0])->s, t->items[1].b, t->items[2].b, t->items[3].b);
+        return makeJit(I2, b2.pos[0], as<StrObj>(t->items[0])->s, t->items[1].b, t->items[2].b, t->items[3].b, as<StrObj>(t->items[4])->s);
     });
-    b->data = mkTuple({mkStr(kind), Value::boolean(strict), Value::boolean(check), Value::boolean(fast)});
+    b->data = mkTuple({mkStr(kind), Value::boolean(strict), Value::boolean(check), Value::boolean(fast), mkStr(backend)});
     return Value::obj(b);
 }
 
@@ -1628,6 +1975,105 @@ Value jitStatus(Interp& I, Value, Args& a) {
     JitEntry* e = entryOf(a.pos[0]);
     if (!e) return mkStr("interpreter: funkcja bez @jit");
     return mkStr(e->lastStatus);
+}
+
+const char* jtName(JT t) {
+    switch (t) {
+        case JT::Bool: return "bool";
+        case JT::I64: return "int";
+        case JT::F64: return "float";
+        case JT::Mat: return "Matrix";
+        case JT::ArrF: return "List<f64>";
+        case JT::ArrI: return "List<int>";
+        case JT::Void: return "none";
+        default: return "?";
+    }
+}
+
+// typy do jit_ir: z ostatniego wywołania albo z adnotacji parametrów
+bool irTypes(Interp& I, JitEntry* e, std::vector<JT>& types, std::vector<bool>& mapped) {
+    if (!e->lastTypes.empty() || e->f->decl->params.empty()) { types = e->lastTypes; mapped = e->lastMapped; if (mapped.size() != types.size()) mapped.assign(types.size(), false); return true; }
+    for (auto& p : e->f->decl->params) {
+        JT t = JT::None;
+        Rng rg;
+        if (!p.type || !typeFromNode(p.type, t, rg)) return false;
+        types.push_back(t);
+    }
+    mapped.assign(types.size(), false);
+    (void)I;
+    return true;
+}
+
+// jit_ir(f): tekst LLVM IR funkcji (dla typów z ostatniego wywołania albo z adnotacji) — nie wymaga LLVM
+Value jitIr(Interp& I, Value, Args& a) {
+    argCount(I, a, 1, 1, "jit_ir");
+    JitEntry* e = entryOf(a.pos[0]);
+    if (!e) I.raise("TypeError", "jit_ir(): funkcja musi mieć dekorator @jit / @aot / @parallel");
+    std::vector<JT> types;
+    std::vector<bool> mapped;
+    if (!irTypes(I, e, types, mapped)) I.raise("TypeError", "jit_ir(): wywołaj funkcję albo dodaj adnotacje typów parametrów, aby ustalić ich typy");
+    try {
+        TU tu(I);
+        tu.check = e->check;
+        Fn* root = tu.instance(e->f->decl, e->f->closure, types, e->f->decl->body);
+        generate(tu);
+        std::string sfx;
+        return mkStr(llvmModule(tu, root, mapped, e->f->decl->name, sfx));
+    } catch (NotCompilable& nc) {
+        I.raise("TypeError", "jit_ir(): " + nc.why + (nc.line ? " (linia " + std::to_string(nc.line) + ")" : ""));
+    }
+}
+
+// jit_info(f): stan kompilacji — backend, warianty (sygnatury typów) i powód wykonania w interpreterze
+Value jitInfo(Interp& I, Value, Args& a) {
+    argCount(I, a, 1, 1, "jit_info");
+    auto d = std::make_shared<DictObj>();
+    JitEntry* e = entryOf(a.pos[0]);
+    if (!e) {
+        d->set(mkStr("status"), mkStr("interpreter: funkcja bez @jit"));
+        d->set(mkStr("backend"), mkStr("interpreter"));
+        return Value::obj(d);
+    }
+    d->set(mkStr("status"), mkStr(e->lastStatus));
+    d->set(mkStr("preference"), mkStr(backendPreference(e)));
+    std::string backend = "interpreter", note;
+    auto vars = mkList();
+    for (auto& kv : e->variants) {
+        const Compiled& c = kv.second;
+        std::string sig = "(";
+        for (size_t i = 0; i < c.pt.size(); i++) sig += (i ? ", " : "") + std::string(jtName(c.pt[i]));
+        sig += ") -> " + std::string(jtName(c.ret));
+        auto v = std::make_shared<DictObj>();
+        v->set(mkStr("signature"), mkStr(c.ok ? sig : kv.first));
+        v->set(mkStr("backend"), mkStr(c.ok ? c.backend : "interpreter"));
+        if (!c.ok) v->set(mkStr("reason"), mkStr(c.why));
+        if (!c.llvmNote.empty()) v->set(mkStr("llvm"), mkStr(c.llvmNote));
+        as<ListObj>(vars)->items.push_back(Value::obj(v));
+        if (c.ok) backend = c.backend;
+        if (!c.llvmNote.empty()) note = c.llvmNote;
+    }
+    d->set(mkStr("backend"), mkStr(backend));
+    if (!note.empty()) d->set(mkStr("llvm"), mkStr(note));
+    d->set(mkStr("variants"), vars);
+    return Value::obj(d);
+}
+
+// jit_backends(): dostępne backendy kodu natywnego na tej maszynie
+Value jitBackends(Interp& I, Value, Args& a) {
+    argCount(I, a, 0, 0, "jit_backends");
+    auto d = std::make_shared<DictObj>();
+    LlvmApi& A = llvmApi();
+    d->set(mkStr("llvm-orc"), A.ok ? mkStr(A.lib) : Value());
+    if (!A.ok) d->set(mkStr("llvm-orc-reason"), mkStr(A.why));
+    std::string cl = clangPath();
+    d->set(mkStr("clang"), cl.empty() ? Value() : mkStr(cl));
+    std::string why;
+    bool cxx = cxxAvailable(&why);
+    d->set(mkStr("c++"), Value::boolean(cxx));
+    if (!cxx) d->set(mkStr("c++-reason"), mkStr(why));
+    d->set(mkStr("preference"), mkStr(backendPreference(nullptr)));
+    d->set(mkStr("threads"), Value::integer(pool::workers()));
+    return Value::obj(d);
 }
 
 }   // namespace
@@ -1640,6 +2086,9 @@ void installJit(Interp& I, const EnvRef& builtins) {
         builtins->define(intern(k), Value::obj(b));
     }
     builtins->define(intern("jit_status"), mkBuiltin("jit_status", jitStatus));
+    builtins->define(intern("jit_info"), mkBuiltin("jit_info", jitInfo));
+    builtins->define(intern("jit_ir"), mkBuiltin("jit_ir", jitIr));
+    builtins->define(intern("jit_backends"), mkBuiltin("jit_backends", jitBackends));
 }
 
 } // namespace ax

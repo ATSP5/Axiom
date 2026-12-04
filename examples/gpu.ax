@@ -1,0 +1,43 @@
+# GPU Runtime: tensory, kernel @cuda, redukcja w pamięci współdzielonej, zapytanie na GPU.
+# Bez karty NVIDIA (albo z AXIOM_GPU=emulate) urządzenie `gpu` jest emulowane na CPU — wynik jest ten sam.
+print(cuda.info());
+
+@cuda
+fun saxpy(n: i32, a: f32, x: buffer<f32>, y: buffer<f32>) {
+    i = gpu.global_id();
+    if (i < n) { y[i] = a * x[i] + y[i]; }
+}
+
+@cuda
+fun suma_blokow(x: buffer<f32>, wynik: buffer<f32>, n: i32) {
+    s = gpu.shared<f32, 256>();
+    t = gpu.local_id();
+    i = gpu.global_id();
+    s[t] = x[i] if i < n else 0.0;
+    gpu.sync_threads();
+    k = 128;
+    while (k > 0) {
+        if (t < k) { s[t] += s[t + k]; }
+        gpu.sync_threads();
+        k = k // 2;
+    }
+    if (t == 0) { gpu.atomic_add(wynik, 0, s[0]); }
+}
+
+n = 100000;
+x = tensor.ones<f32>(n).to(gpu);
+y = tensor.arange<f32>(n).to(gpu);
+await cuda.launch(saxpy, grid = (n + 255) // 256, block = 256)(n, 2.0, x, y);
+print("y[0:3] =", y[0], y[1], y[2], " y[-1] =", y[-1]);
+
+suma = tensor.zeros<f32>(1).to(gpu);
+await cuda.launch(suma_blokow, grid = (n + 255) // 256, block = 256)(x, suma, n);
+print("suma jedynek:", suma[0]);
+
+# tensory: operatory elementowe, @, redukcje (na GPU w kernelach generowanych automatycznie)
+A = tensor.rand<f32>(64, 64, device = gpu);
+B = A @ A.T;
+print("B = A @ A.T:", B.shape, B.dtype);
+print("zapytanie na GPU:", y.par(device = gpu).max());
+print("CUDA C wygenerowane dla saxpy:");
+print("extern" + saxpy.source().split("extern")[-1]);

@@ -1390,7 +1390,9 @@ zagnieżdżonych trzeba użyć jawnego `lambda`.
 
 ### 14.7 Zapytania na tensorach i GPU
 
-> **Stan:** planowane (etap 5); `parallel(device = gpu)` zgłasza `NotImplementedError`.
+> **Stan:** działa (etap 5) dla agregatów: `t.par(device = gpu).sum()` (także `min`, `max`, `average`,
+> `count`) liczy wynik kernelem na urządzeniu tensora. Zapytania z etapami (`where`, `select`) na tensorach
+> wykonują się na CPU (z tym samym wynikiem); kompilacja lambd do kerneli jest planowana.
 
 Dla źródeł tensorowych zapytania są tłumaczone na operacje kolumnowe, a z `device = gpu` na kernele
 (lambdy muszą wtedy spełniać ograniczenia `@cuda`, patrz 15.4):
@@ -1428,8 +1430,11 @@ async fun monitoruj(zdarzenia: Channel[Zdarzenie]) {
 
 ## 15. GPU / CUDA
 
-> **Stan:** cały rozdział jest **planowany** (etap 5). Składnia `@cuda` jest przyjmowana, a użycie
-> `gpu`, `cuda` i `tensor` zgłasza `NotImplementedError`.
+> **Stan:** działa (etap 5): tensory (`f32`, `f64`, `i32`, `i64`, `bool`), kernele `@cuda` z buforami
+> `buffer<T>` (indeks płaski), `gpu.*_id`, `sync_threads`, `gpu.shared<T, N>()`, `gpu.atomic_*`, funkcje
+> `__device__` z adnotacjami typów, `cuda.launch(...)(...)` zwracające `Task`, strumień domyślny
+> (`with cuda.stream()`). Kompilacja: CUDA C → NVRTC → CUDA Driver API (ładowane dynamicznie); bez GPU
+> urządzenie jest emulowane na CPU. Szczegóły i ograniczenia: `docs/implementacja.md`.
 
 ### 15.1 Kernele
 
@@ -1501,7 +1506,8 @@ f = d.to(gpu);                            # transfer na urządzenie
 ## 17. FFI — biblioteki natywne
 
 > **Stan:** działają `extern "C" from "biblioteka"`, `import c "nagłówek.h"` i moduł `ffi` (`alloc`, `read`,
-> `write`, `string`). Planowane: `@export` (biblioteki dla C), FFI do C++ / C#, most do Pythona (etap 6).
+> `write`, `string`) oraz most do Pythona `import py "moduł" as nazwa` (etap 6). Planowane: `@export`
+> (biblioteki dla C), FFI do C++ / C#.
 
 ### 17.1 Deklaracje extern
 
@@ -1631,6 +1637,9 @@ ręcznej poprawki (np. moduły Pythona bez odpowiednika, `match`/`case`, `@class
 ---
 
 ## 21. Plan rozwoju
+
+> **Stan:** etapy 1–6 są zrealizowane w zakresie opisanym w `docs/implementacja.md` (sekcja „Kod natywny,
+> równoległość, GPU, ekosystem”), razem z listą świadomych uproszczeń.
 
 | Etap | Zakres |
 |---|---|

@@ -577,7 +577,7 @@ static Value directive(Interp& I, Value self, Args& a) {
 }
 
 // moduły-zaślepki dla funkcji z późniejszych etapów
-static Value notYet(Interp& I, Value self, Args&) {
+[[maybe_unused]] static Value notYet(Interp& I, Value self, Args&) {
     I.raise("NotImplementedError", I.str(self));
 }
 
@@ -1548,20 +1548,8 @@ void Interp::installBuiltins() {
     }
     // `@parallel` — słowo kluczowe w wyrażeniach, ale jako dekorator jest nazwą (patrz parser)
     def("cpu", mkStr("cpu"));
-    auto stub = [&](const char* mod, std::initializer_list<const char*> names, const char* stage) {
-        auto m = std::make_shared<ModuleObj>(mod);
-        for (const char* n : names) {
-            auto b = std::make_shared<BuiltinObj>(std::string(mod) + "." + n, notYet);
-            b->data = mkStr(std::string(mod) + "." + n + "(): " + stage);
-            m->natives[intern(n)] = Value::obj(b);
-        }
-        def(mod, Value::obj(m));
-    };
-    stub("gpu", {"global_id", "local_id", "block_id", "sync_threads", "shared"}, "GPU Runtime będzie dostępny w etapie 5");
-    stub("cuda", {"launch", "stream", "synchronize", "device_count"}, "GPU Runtime będzie dostępny w etapie 5");
-    // @cuda jako dekorator: moduł `cuda` jest wywoływalny
-    as<ModuleObj>(builtins->find(intern("cuda"))->v)->natives[intern("__call__")] = mkBuiltin("cuda", directive);
-    stub("tensor", {"zeros", "ones", "empty", "rand", "from_list", "arange"}, "tensory będą dostępne w etapie 5");
+    installGpu(*this, builtins);
+    installPython(*this, builtins);   // pybridge.cpp: moduł python, import py "..."   // gpu.cpp: tensor, gpu, cuda (@cuda, cuda.launch)
 }
 
 } // namespace ax

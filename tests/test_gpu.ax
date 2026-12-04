@@ -1,0 +1,82 @@
+# GPU Runtime: tensory, kernele @cuda, zapytania na GPU — z GPU albo w emulacji (wynik ten sam)
+cuda.emulate(false);   # prawdziwe GPU, jeśli jest; inaczej emulacja bez ostrzeżenia
+a = tensor.arange<f32>(8);
+print(a, a.sum(), a.shape, a.dtype);
+g = a.to(gpu);
+h = (g * 2.0 + 1).to(cpu);
+print(h.to_list());
+print((g * g).sum(), g.max(), g.min(), g.mean());
+
+@cuda
+fun saxpy(n: i32, k: f32, x: buffer<f32>, y: buffer<f32>) {
+    i = gpu.global_id();
+    if (i < n) { y[i] = k * x[i] + y[i]; }
+}
+n = 1000;
+x = tensor.ones<f32>(n).to(gpu);
+y = tensor.arange<f32>(n).to(gpu);
+await cuda.launch(saxpy, grid = (n + 255) // 256, block = 256)(n, 3.0, x, y);
+print(y.to(cpu).sum());
+
+@cuda
+fun blocksum(x: buffer<f32>, out: buffer<f32>) {
+    s = gpu.shared<f32, 64>();
+    t = gpu.local_id();
+    s[t] = x[gpu.global_id()];
+    gpu.sync_threads();
+    k = 32;
+    while (k > 0) {
+        if (t < k) { s[t] = s[t] + s[t + k]; }
+        gpu.sync_threads();
+        k = k // 2;
+    }
+    if (t == 0) { out[gpu.block_id()] = s[0]; }
+}
+xs = tensor.arange<f32>(128).to(gpu);
+os = tensor.zeros<f32>(2).to(gpu);
+await cuda.launch(blocksum, grid = 2, block = 64)(xs, os);
+print(os.to_list());
+A = tensor.from_list([[1.0, 2.0], [3.0, 4.0]]).to(gpu);
+print((A @ A).to_list(), A.T.to_list());
+t = tensor.arange<f64>(1, 101).to(gpu);
+print(t.par(device = gpu).sum(), t.par(device = gpu).max(), t.par().average(), t.par().count());
+print(t.where(x => x % 2 == 0).select(x => x * x).sum());
+print(from x in t where x > 95 select x);
+print(sum(t), len(t), t[-1], t.size, t.ndim());
+u = tensor.zeros<i32>(2, 3); u[1, 2] = 7; print(u, u.to_list());
+print(tensor.from_list([1, 2, 3]) / 2, 10 - tensor.from_list([1, 2, 3]));
+try { tensor.ones<f32>(3) + tensor.ones<f32>(4); } except ValueError as e { print("ValueError:", e); }
+try { tensor.zeros<q8>(3); } except TypeError as e { print("TypeError:", e); }
+@cuda
+fun zly(x: buffer<f32>) { l = [1, 2]; }
+try { cuda.launch(zly, grid = 1, block = 1)(tensor.ones<f32>(1).to(gpu)); } except TypeError as e { print("TypeError:", e); }
+# funkcje pomocnicze wywoływane w kernelu (typy z adnotacji), pętle, gpu.atomic_add, siatka 2D
+fun(f32) kwadrat(v: f32) { return v * v; }
+@cuda
+fun histogram(x: buffer<i32>, h: buffer<i32>, n: i32) {
+    i = gpu.global_id();
+    if (i < n) { gpu.atomic_add(h, x[i] % 4, 1); }
+}
+@cuda
+fun tabliczka(w: i32, out: buffer<f32>) {
+    c = gpu.global_id(0); r = gpu.global_id(1);
+    if (c < w and r < w) { out[r * w + c] = kwadrat(f32(r)) + c; }
+}
+dane = tensor.arange<i32>(10).to(gpu);
+h = tensor.zeros<i32>(4).to(gpu);
+await cuda.launch(histogram, grid = 1, block = 32)(dane, h, 10);
+print("histogram:", h.to_list());
+o = tensor.zeros<f32>(9).to(gpu);
+await cuda.launch(tabliczka, grid = (1, 1), block = (4, 4))(3, o);
+print("2D:", o.reshape(3, 3).to_list());
+@cuda
+fun petla(n: i32, out: buffer<i64>) {
+    s = 0;
+    for k in 1 to n { s += k; }
+    out[0] = s;
+}
+r = tensor.zeros<i64>(1).to(gpu);
+await cuda.launch(petla, grid = 1, block = 1)(100, r);
+print("pętla:", r[0]);
+try { cuda.launch(petla, grid = 1, block = 1)(5); } except TypeError as e { print("TypeError:", e); }
+print("kernel:", petla, cuda.device_count() >= 0);

@@ -1720,7 +1720,9 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
                     if (isKind(*m, Kind::Property)) {
                         Args a;
                         Value self = obj;
-                        out = callFunction(as<FunctionObj>(as<PropertyObj>(*m)->getter), a, &self);
+                        const Value& g = as<PropertyObj>(*m)->getter;
+                        if (isKind(g, Kind::Builtin)) out = as<BuiltinObj>(g)->fn(*this, self, a);   // właściwości klas natywnych
+                        else out = callFunction(as<FunctionObj>(g), a, &self);
                         return true;
                     }
                     if ((isKind(*m, Kind::Function) && as<FunctionObj>(*m)->decl->isMethod) || isKind(*m, Kind::Builtin))
@@ -1847,10 +1849,32 @@ Value Interp::getAttr(const Value& obj, int name) {
             }
         }
     }
+    // __getattr__(nazwa): atrybuty dynamiczne (klasy użytkownika, obiekty Pythona)
+    if (isKind(obj, Kind::Instance)) {
+        static int ga = N("__getattr__");
+        if (const Value* m = as<InstanceObj>(obj)->cls->lookup(ga)) {
+            Args a;
+            a.pos.push_back(mkStr(nameOf(name)));
+            if (isKind(*m, Kind::Builtin)) return as<BuiltinObj>(*m)->fn(*this, obj, a);
+            if (isKind(*m, Kind::Function)) { Value self = obj; return callFunction(as<FunctionObj>(*m), a, &self); }
+        }
+    }
     raise("AttributeError", "obiekt typu '" + typeName(obj) + "' nie ma atrybutu '" + nameOf(name) + "'");
 }
 
 void Interp::setAttr(const Value& obj, int name, const Value& v) {
+    if (isKind(obj, Kind::Instance)) {   // natywny __setattr__ (obiekty Pythona)
+        static int sa = N("__setattr__");
+        auto* inst = as<InstanceObj>(obj);
+        if (!inst->field(name))
+            if (const Value* m = inst->cls->lookup(sa); m && isKind(*m, Kind::Builtin)) {
+                Args a;
+                a.pos.push_back(mkStr(nameOf(name)));
+                a.pos.push_back(v);
+                as<BuiltinObj>(*m)->fn(*this, obj, a);
+                return;
+            }
+    }
     if (isKind(obj, Kind::Instance)) {
         auto* inst = as<InstanceObj>(obj);
         if (inst->cls->flavor == ClassFlavor::Enum || inst->cls->flavor == ClassFlavor::Variant)
@@ -2822,7 +2846,7 @@ Value Interp::importModule(const std::string& dotted, int level) {
 void Interp::execImport(Node* s, const EnvRef& env) {
     if (s->flag) {
         std::string spec = s->s;
-        if (spec.rfind("py:", 0) == 0) raise("ImportError", "most do Pythona (import py \"...\") będzie dostępny w etapie 6");
+        if (spec.rfind("py:", 0) == 0) { env->define(s->name, pyImport(*this, spec.substr(3))); return; }
         env->define(s->name, importCHeader(*this, spec.substr(2), nameOf(s->name)));
         return;
     }

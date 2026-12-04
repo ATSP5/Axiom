@@ -16,7 +16,7 @@ foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
 endforeach()
 
 find_package(Threads REQUIRED)
-target_link_libraries(axiom PRIVATE Threads::Threads)
+target_link_libraries(axiom PRIVATE Threads::Threads ${CMAKE_DL_LIBS})   # dlopen: FFI, JIT, LLVM, CUDA, Python
 
 if(MSVC)
     target_compile_options(axiom PRIVATE /utf-8 /EHsc /bigobj /W3)
