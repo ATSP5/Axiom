@@ -1,0 +1,18 @@
+## Moduł geometrii.
+## Zawiera punkt i funkcję odległości.
+
+## Liczba pi z dokładnością do 5 miejsc.
+const PI: f64 = 3.14159;
+
+## Punkt na płaszczyźnie.
+struct Punkt {
+    ## Współrzędna x.
+    x: f64;
+    y: f64;
+    ## Długość wektora od początku układu.
+    met(f64) dlugosc() { return (x ^ 2 + y ^ 2) ^ 0.5; }
+    met _pomocnicza() { }
+}
+
+## Odległość między punktami.
+fun(f64) odleglosc(a: Punkt, b: Punkt) { return Punkt(a.x - b.x, a.y - b.y).dlugosc(); }

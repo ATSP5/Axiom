@@ -1,0 +1,23 @@
+## Gra: zgadnij liczbę od 1 do 100.
+import random;
+
+fun(i32) main() {
+    sekret = random.randint(1, 100);
+    proby = 0;
+    print("Zgadnij liczbę od 1 do 100!");
+    while true {
+        tekst = input("Twoja liczba: ");
+        if not tekst.strip().isdigit() {
+            print("To nie jest liczba.");
+            continue;
+        }
+        x = int(tekst);
+        proby += 1;
+        if x < sekret { print("Za mało."); }
+        elif x > sekret { print("Za dużo."); }
+        else {
+            print(f"Brawo! Udało się w {proby} próbach.");
+            return 0;
+        }
+    }
+}

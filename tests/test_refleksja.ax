@@ -1,0 +1,34 @@
+import reflect;
+class Tabela(Attribute) { con(nazwa: str) { this.nazwa = nazwa; } }
+class Wymagane(Attribute) { }
+class Dlugosc(Attribute) { con(maks: int) { this.maks = maks; } }
+class Przestarzale(Attribute) { con(powod: str = "") { this.powod = powod; } }
+
+@Tabela("osoby")
+class Osoba {
+    @Wymagane
+    @Dlugosc(50)
+    imie: str;
+    wiek: int = 18;
+    readonly id: int = 0;
+    @Przestarzale("użyj opis()")
+    met stary() { return 1; }
+    met(str) opis(prefix: str = "-", *reszta, **opcje) { return prefix + imie; }
+}
+class Pracownik(Osoba) { pensja: f64 = 0.0; }
+
+for p in reflect.fields(Pracownik) { print(p.name, p.type, p.readonly, p.default, [type(a).__name__ for a in p.attributes], p.owner); }
+print(reflect.methods(Osoba), reflect.methods(Osoba, special = true)[:2]);
+s = reflect.signature(Osoba.opis);
+print(s.text, s.returns, [p.kind for p in s.params], reflect.signature(Osoba("x").opis).name);
+print(reflect.get_attribute(Osoba, Tabela).nazwa, reflect.has_attribute(Pracownik, Tabela), reflect.attributes(Osoba, member = "stary")[0].powod);
+print(len(reflect.attributes(Osoba, member = "imie")), reflect.get_attribute(Osoba, Dlugosc, "imie").maks);
+@Przestarzale
+fun f<T>(x: T, n: int = 2) { return x; }
+print(reflect.signature(f).text, reflect.signature(f).type_params, reflect.has_attribute(f, Przestarzale), f(5));
+class Box<T> { con(v: T) { this.v = v; } }
+print(reflect.type_args(Box<int>(1)), reflect.is_method(Osoba("a").opis), reflect.signature(print).text);
+fun g(a, b) { return a + b; }  fun g(a) { return a; }
+print(g(1, 2), g(1));
+@Wymagane fun h(a) { return a; }
+print(h(3), reflect.attributes(h));

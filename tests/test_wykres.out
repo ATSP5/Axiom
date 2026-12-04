@@ -1,0 +1,16 @@
+true 1 11 true true true
+0
+ValueError: plot(): x i y mają różne długości (2 i 3)
+1 true 3
+4 true true
+ValueError: colorbar(): najpierw narysuj obraz (imshow)
+ValueError
+[1.5] 4
+[0.5, 1.0, 1.5]
+[0.5, 1.0] true true false
+ValueError: contour(): Z musi mieć co najmniej 2 wiersze i 2 kolumny
+true true false
+true false false
+true
+ValueError: yscale(): oczekiwano 'log' albo 'linear'
+[exit 0]

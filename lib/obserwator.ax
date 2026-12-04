@@ -1,0 +1,88 @@
+## Moduł `obserwator` — wykrywanie zmian w katalogach (nowe, zmienione i usunięte pliki).
+##
+## ```axiom
+## import obserwator;
+## o = obserwator.Obserwator("dane", wzorzec = "*.csv");
+## ...
+## for (rodzaj, sciezka) in o.zmiany() { print(rodzaj, sciezka); }    # "utworzono" / "zmieniono" / "usunięto"
+## obserwator.obserwuj("src", fun_obslugi, interwal = 0.5);            # pętla (działa z zadaniami: spawn)
+## ```
+## Działa przez porównywanie stanu plików (czas modyfikacji i rozmiar) — bez zależności od systemu.
+import os;
+import fnmatch;
+import zadania;
+
+const UTWORZONO = "utworzono";
+const ZMIENIONO = "zmieniono";
+const USUNIETO = "usunięto";
+
+class Obserwator {
+    ## `katalog` — obserwowany katalog; `wzorzec` — maska nazw plików (glob); `rekurencyjnie` — także podkatalogi.
+    con(katalog: str, wzorzec: str = "*", rekurencyjnie: bool = true) {
+        this.katalog = katalog; this.wzorzec = wzorzec; this.rekurencyjnie = rekurencyjnie;
+        this._stan = _migawka();
+    }
+    met _migawka() {
+        migawka = {:};
+        if not os.path.isdir(katalog) { return migawka; }
+        for (korzen, katalogi, pliki) in os.walk(katalog) {
+            for p in pliki {
+                if not fnmatch.fnmatch(p, wzorzec) { continue; }
+                s = os.path.join(korzen, p);
+                try { st = os.stat(s); migawka[s] = (st.st_mtime, st.st_size); } except OSError { }
+            }
+            if not rekurencyjnie { break; }
+        }
+        return migawka;
+    }
+    ## Lista zmian od poprzedniego wywołania: krotki (rodzaj, ścieżka), posortowane według ścieżki.
+    met zmiany() {
+        nowy = _migawka();
+        wynik = [];
+        for (s, opis) in nowy.items() {
+            if s not in _stan { wynik.append((UTWORZONO, s)); }
+            elif _stan[s] != opis { wynik.append((ZMIENIONO, s)); }
+        }
+        for s in _stan.keys() { if s not in nowy { wynik.append((USUNIETO, s)); } }
+        this._stan = nowy;
+        return sorted(wynik, key = z => z[1]);
+    }
+}
+
+## Wywołuje `funkcja(rodzaj, sciezka)` dla każdej zmiany; sprawdza co `interwal` sekund.
+## `limit` — po ilu sprawdzeniach zakończyć (none = bez końca). Czekanie oddaje sterowanie innym zadaniom.
+fun obserwuj(katalog: str, funkcja, interwal: float = 0.5, wzorzec: str = "*", rekurencyjnie: bool = true, limit: int? = none) {
+    o = Obserwator(katalog, wzorzec, rekurencyjnie);
+    n = 0;
+    while limit is none or n < limit {
+        zadania.sleep(interwal);
+        for (rodzaj, s) in o.zmiany() { funkcja(rodzaj, s); }
+        n += 1;
+    }
+}
+
+test "obserwator" {
+    import tempfile; import shutil; import time;
+    tmp = tempfile.mkdtemp();
+    try {
+        o = Obserwator(tmp, wzorzec = "*.txt");
+        assert(o.zmiany() == []);
+        with open(os.path.join(tmp, "a.txt"), "w") as f { f.write("1"); }
+        with open(os.path.join(tmp, "b.log"), "w") as f { f.write("1"); }
+        os.makedirs(os.path.join(tmp, "pod"));
+        with open(os.path.join(tmp, "pod", "c.txt"), "w") as f { f.write("1"); }
+        z = o.zmiany();
+        assert(len(z) == 2 and z[0][0] == UTWORZONO and z[0][1].endswith("a.txt") and z[1][1].endswith("c.txt"));
+        with open(os.path.join(tmp, "a.txt"), "w") as f { f.write("dłuższa treść"); }
+        os.remove(os.path.join(tmp, "pod", "c.txt"));
+        time.sleep(0.2);   # Windows aktualizuje czas modyfikacji z opóźnieniem
+        z = o.zmiany();
+        assert([r for (r, s) in z] == [ZMIENIONO, USUNIETO]);
+        assert(o.zmiany() == []);
+        widziane = [];
+        with open(os.path.join(tmp, "d.txt"), "w") as f { f.write("x"); }
+        time.sleep(0.2);
+        obserwuj(tmp, (r, s) => widziane.append(r), interwal = 0.01, limit = 1);
+        assert(widziane == []);   # stan początkowy obserwacji zawiera już d.txt
+    } finally { shutil.rmtree(tmp); }
+}

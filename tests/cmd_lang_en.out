@@ -1,0 +1,14 @@
+50.0 Ewa 10 1 1 sekret 1 100.0
+500.0
+2 2
+AttributeError: 'saldo' is private in class Konto
+AttributeError: 'tajne' is private in class Konto
+AttributeError: 'historia' is protected in class Konto — accessible only in it and in derived classes
+AttributeError: field 'numer' is read-only (readonly) — it can only be set in the constructor
+AttributeError: property 'stan' is read-only (no set)
+AttributeError: the setter of property 'id' is private
+ValueError: limit < 0
+AttributeError: 'saldo' is private in class Konto
+[] 4
+0
+[exit 0]

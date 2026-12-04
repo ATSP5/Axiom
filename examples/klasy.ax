@@ -1,0 +1,78 @@
+## Klasy, struktury, enum z danymi i dopasowanie wzorców.
+
+struct Punkt {
+    x: f64;
+    y: f64;
+    met(f64) odleglosc(inny: Punkt) {
+        return ((x - inny.x) ^ 2 + (y - inny.y) ^ 2) ^ 0.5;    # pola bez this. (jak w C#)
+    }
+}
+
+enum Ksztalt {
+    Kolo(f64),
+    Prostokat(f64, f64),
+    Trojkat(f64, f64, f64)
+}
+
+fun(f64) pole(k: Ksztalt) {
+    return match k {
+        case Ksztalt.Kolo(r) => 3.141592653589793 * r * r,
+        case Ksztalt.Prostokat(a, b) => a * b,
+        case Ksztalt.Trojkat(a, b, c) => do {
+            s = (a + b + c) / 2;
+            (s * (s - a) * (s - b) * (s - c)) ^ 0.5
+        }
+    };
+}
+
+ksztalty = [Ksztalt.Kolo(1), Ksztalt.Prostokat(2, 3), Ksztalt.Trojkat(3, 4, 5)];
+for k in ksztalty { print(f"{k} -> pole {pole(k):.2f}"); }
+print("łącznie:", round(ksztalty.sum(pole), 3));
+
+a = Punkt(0, 0);
+b = Punkt(3, 4);
+print(a, b, "odległość:", a.odleglosc(b));
+
+class Konto {
+    saldo: f64 = 0;
+    wlasciciel: str;
+    historia: List<f64>;
+
+    con(wlasciciel: str) {
+        this.wlasciciel = wlasciciel;     # parametr przesłania pole, więc tu this. jest potrzebne
+        historia = List<f64>();
+    }
+
+    met wplac(kwota: f64) {
+        if kwota <= 0 { raise ValueError("kwota musi być dodatnia"); }
+        saldo += kwota;                   # pole bez this.
+        historia.append(kwota);
+    }
+
+    met(str) opis() { return f"{wlasciciel}: {saldo:.2f} zł, wpłaty: {historia}"; }
+
+    ## fun w klasie to funkcja statyczna (bez this).
+    fun(Konto) otworz(kto: str, start: f64) {
+        k = Konto(kto);
+        k.wplac(start);
+        return k;
+    }
+}
+
+class KontoOszczednosciowe(Konto) {
+    procent: f64 = 0.05;
+    met kapitalizuj() { wplac(saldo * procent); }   # metoda i pola klasy bazowej bez this.
+}
+
+k = Konto.otworz("Adam", 100);
+try {
+    k.wplac(-5);
+} except ValueError as e {
+    print("błąd:", e);
+}
+print("saldo:", k.opis());
+
+o = KontoOszczednosciowe("Ewa");
+o.wplac(1000);
+o.kapitalizuj();
+print("oszczędności:", o.opis());

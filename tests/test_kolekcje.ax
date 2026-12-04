@@ -1,0 +1,9 @@
+from kolekcje import Kolejka, Stos, Licznik;
+k = Kolejka([1, 2]);
+k.push(3);
+print(k.pop(), k, len(k), [x for x in k], k.where(_ > 2).to_list());
+s = Stos();
+s.push("a"); s.push("b");
+print(s.pop(), s, bool(s));
+l = Licznik("abracadabra");
+print(l.najczestsze(2), l["a"], l["z"]);

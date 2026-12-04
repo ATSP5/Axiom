@@ -1,0 +1,46 @@
+('a/b', 'c.txt') a/c false true 8 true
+10 true true
+16 32 true true true 8
+f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+b'\xfe\xff\x07\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00' (-2, 7, 1099511627776) 15 (b'ab', 1.5, true)
+{'tytul': 'Przykład', 'pakiet': {'nazwa': 'demo', 'wersja': '1.2.3', 'tagi': ['a', 'b', 'c'], 'liczba': 1000, 'ulamek': 2.5, 'flaga': true, 'punkt': {'x': 1, 'y': 2}, 'zaleznosci': {'kolekcje': '>=1.0'}}, 'autorzy': [{'imie': 'Ewa'}, {'imie': 'Jan'}]}
+tytul = "Przykład"
+
+[pakiet]
+nazwa = "demo"
+wersja = "1.2.3"
+tagi = ["a", "b", "c"]
+liczba = 1000
+ulamek = 2.5
+flaga = true
+
+[pakiet.punkt]
+x = 1
+y = 2
+
+[pakiet.zaleznosci]
+kolekcje = ">=1.0"
+
+[[autorzy]]
+imie = "Ewa"
+
+[[autorzy]]
+imie = "Jan"
+
+true
+<Element 'sklep'> sklep {'nazwa': 'A & B'} 3 Chleb 1 4.50 ['1', '2'] ? ['sklep', 'towar', 'cena', 'towar', 'pusty'] 4.50
+<sklep nazwa="A &amp; B"><towar id="1">Chleb<cena>4.50</cena> ogon</towar><towar id="2">&lt;surowe&gt;</towar><pusty /><nowy waga="2 &lt; 3">tekst &amp; znak</nowy></sklep>
+<sklep nazwa="A &amp; B">
+  <towar id="1">Chleb
+    <cena>4.50</cena> ogon
+  </towar>
+  <towar id="2">&lt;surowe&gt;</towar>
+  <pusty />
+  <nowy waga="2 &lt; 3">tekst &amp; znak</nowy>
+</sklep>
+[1, -2.5, 'zażółć', none, true, (1, 2), {'k': [1, 2]}, set{1, 2}, b'\x00\xff', 1267650600228229401496703205376, (3+4i)] mat[true, true;
+    true, true] true true
+zażółć
+TOML (linia 1): oczekiwano wartości
+XML (linia 1): znacznik </a> nie pasuje do <b>
+[exit 0]

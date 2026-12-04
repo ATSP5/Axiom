@@ -1,0 +1,6 @@
+1.4142135623730951 1024.0 24.0 1234 10 7
+b'AAAA\x00' AAAA
+Ax
+5.0 2.0 65
+OSError: FFI: nie można załadować biblioteki 'nie_ma_takiej_biblioteki'
+[exit 0]

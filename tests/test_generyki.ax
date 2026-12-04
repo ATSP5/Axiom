@@ -1,0 +1,108 @@
+# Typy generyczne w stylu C#.
+
+# --- kolekcje wbudowane: List<T>, Dict<K, V>, Set<T>
+liczby = List<int>();
+liczby.append(1); liczby.append(2); liczby += [3];
+print(liczby, type(liczby), len(liczby), liczby.where(_ > 1).to_list());
+try { liczby.append("x"); } except TypeError as e { print("TypeError:", e); }
+try { liczby[0] = 2.5; } except TypeError as e { print("TypeError:", e); }
+try { liczby.insert(0, none); } except TypeError as e { print("TypeError:", e); }
+
+ulamki = List<f64>([1, 2]);           # int -> f64 jak w C#
+print(ulamki);
+
+class Osoba {
+    con(imie: str) { this.imie = imie; }
+    met __repr__() { return f"Osoba({imie})"; }
+}
+class Pracownik(Osoba) { }
+osoby = List<Osoba>();
+osoby.append(Osoba("Ewa"));
+osoby.append(Pracownik("Jan"));       # podklasa jest dozwolona
+try { osoby.append("Adam"); } except TypeError as e { print("TypeError:", e); }
+print(osoby, osoby.select(_.imie).to_list());
+
+wiek = Dict<str, int>();
+wiek["Ewa"] = 30;
+wiek.update({"Jan": 25});
+try { wiek[5] = 1; } except TypeError as e { print("TypeError:", e); }
+try { wiek["Ola"] = "dużo"; } except TypeError as e { print("TypeError:", e); }
+print(wiek);
+
+tagi = Set<str>();
+tagi.add("a");
+try { tagi.add(1); } except TypeError as e { print("TypeError:", e); }
+print(tagi);
+
+zagn = List<List<int>>();
+zagn.append([1, 2]);
+try { zagn.append(["x"]); } except TypeError as e { print("TypeError:", e); }
+print(zagn);
+
+# isinstance i adnotacje (List<T> jest niezmiennicza jak w C#)
+print(isinstance(liczby, List<int>), isinstance(liczby, List<str>), isinstance([1, 2], List<int>), isinstance(liczby, list));
+fun(int) suma(xs: List<int>) { return xs.sum(); }
+print(suma(liczby), suma([4, 5]));
+try { suma(ulamki); } except TypeError as e { print("TypeError:", e); }
+xs: List<str> = ["a"];
+try { xs.append(1); } except TypeError as e { print("TypeError (adnotacja):", e); }
+
+# --- klasy generyczne
+class Box<T> {
+    wartosc: T;
+    con(v: T) { wartosc = v; }
+    met(T) get() { return wartosc; }
+    met set(v: T) { wartosc = v; }
+    met(Box<U>) map<U>(f) { return Box<U>(f(wartosc)); }
+}
+b = Box<int>(5);
+print(b.get(), type(b).__name__, isinstance(b, Box), isinstance(b, Box<int>), isinstance(b, Box<str>));
+try { b.set("tekst"); } except TypeError as e { print("TypeError:", e); }
+try { Box<int>("x"); } except TypeError as e { print("TypeError:", e); }
+s = b.map<str>(lambda x => f"#{x}");
+print(s.get(), type(s).__name__);
+print(Box<int> is Box<int>, Box<int> is Box<str>);
+dyn = Box("cokolwiek");                # bez argumentu typu: T dowolne
+print(dyn.get());
+
+struct Para<K, V> { klucz: K; wartosc: V; }
+p = Para<str, f64>("pi", 3);
+print(p, type(p).__name__);
+try { Para<str, f64>(1, 2); } except TypeError as e { print("TypeError:", e); }
+
+fun opis(x: Box<int>) { return "Box<int>"; }
+print(opis(b));
+try { opis(s); } except TypeError as e { print("TypeError:", e); }
+
+class Stos<T> {
+    elementy: List<T>;
+    con() { elementy = List<T>(); }
+    met push(x: T) { elementy.append(x); }
+    met(T) pop() { return elementy.pop(); }
+    met(int) __len__() { return len(elementy); }
+}
+st = Stos<str>();
+st.push("a"); st.push("b");
+try { st.push(3); } except TypeError as e { print("TypeError:", e); }
+print(st.pop(), len(st), st.elementy, isinstance(st.elementy, List<str>));
+
+# --- funkcje generyczne, wnioskowanie typu i ograniczenia
+fun(T) pierwszy<T>(xs: List<T>) { return xs[0]; }
+fun(T) maks<T>(a: T, b: T) { return a if a > b else b; }
+print(maks(3, 7), maks(2.5, 1), maks("a", "b"), maks<f64>(1, 2), pierwszy(liczby), pierwszy(["x"]));
+try { maks(1, "a"); } except TypeError as e { print("TypeError:", e); }
+try { maks<int>(1, 2.5); } except TypeError as e { print("TypeError:", e); }
+
+interface Imienny { met(str) nazwa(); }
+class Pies { met(str) nazwa() { return "Burek"; } }
+class Kamien { }
+fun(str) przedstaw<T: Imienny>(x: T) { return "To jest " + x.nazwa(); }
+print(przedstaw(Pies()));
+try { przedstaw(Kamien()); } except TypeError as e { print("TypeError:", e); }
+class Klatka<T: Imienny> { con(x: T) { this.x = x; } }
+print(type(Klatka<Pies>(Pies())).__name__);
+try { Klatka<Kamien>; } except TypeError as e { print("TypeError:", e); }
+
+# błędy liczby argumentów typu
+try { Box<int, str>; } except TypeError as e { print("TypeError:", e); }
+try { Osoba<int>; } except TypeError as e { print("TypeError:", e); }

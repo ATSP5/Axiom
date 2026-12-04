@@ -1,0 +1,20 @@
+true true 907060870 103547413
+true true
+b'\x1f\x8b' true
+true
+true false
+['a.txt', 'katalog/b.bin'] b'pierwszy plik' true [13, 5000]
+pierwszy plik true
+ValueError
+a%20b/%C4%85 a b x=1&y=a+b {'a': '3', 'b': '2'}
+200 {'metoda': 'GET', 'q': {'a': '1', 'b': 'x'}}
+201 TREŚĆ tak
+404 500
+obsłużono 4
+b'PING ping,x'
+Błąd w funkcji obsługi żądania HTTP:
+Ślad wywołań (najnowsze na końcu):
+  test_siec_kompresja.ax:41 (wywołanie obsluga)
+  test_siec_kompresja.ax:31
+ValueError: celowo
+[exit 0]

@@ -1,0 +1,11 @@
+== narzedzia/test_kalk.ax
+  OK    dodaj
+  OK    dziel
+
+Wynik: 2 zaliczonych, 0 niezaliczonych
+
+Pokrycie kodu (linie z instrukcjami):
+  plik                                       linie  wykonane       %   niewykonane linie
+  narzedzia/kalk.ax                              7         5   71.4%   4, 9
+  RAZEM                                          7         5   71.4%
+[exit 0]

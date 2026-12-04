@@ -1,0 +1,18 @@
+1 + 2
+x = 10
+x * 2
+fun kw(n) {
+    return n * n;
+}
+kw(x)
+[i ^ 2 for i in 1 to 4]
+"tekst" + 
+"ciąg dalszy"
+nieznana
+y = [1, 2,
+     3]
+y.sum()
+z = 3 +* 2
+print("koniec")
+exit()
+print("nie wykona się")

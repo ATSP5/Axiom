@@ -1,0 +1,14 @@
+narzedzia/lint_przyklad.ax:2:1: L001 import 'os' nie jest używany
+narzedzia/lint_przyklad.ax:3:1: L001 import 'loads' nie jest używany
+narzedzia/lint_przyklad.ax:4:1: L001 import 'wyr' nie jest używany
+narzedzia/lint_przyklad.ax:6:5: L005 zmienna 'nieuzywana' jest przypisana, ale nigdy nie użyta (jeśli celowo — nazwij ją '_nieuzywana')
+narzedzia/lint_przyklad.ax:9:8: L002 porównanie z none przez '==' — użyj 'is none'
+narzedzia/lint_przyklad.ax:10:8: L002 porównanie z none przez '!=' — użyj 'is not none'
+narzedzia/lint_przyklad.ax:10:22: L003 porównanie z true/false przez '==' — zwykle wystarczy 'if x' / 'if not x'
+narzedzia/lint_przyklad.ax:12:5: L004 kod nieosiągalny (po instrukcji 'return')
+narzedzia/lint_przyklad.ax:14:18: L007 'except' bez typu z samym 'pass' połyka wszystkie błędy — podaj typ wyjątku albo obsłuż go
+narzedzia/lint_przyklad.ax:15:22: L008 powtórzony klucz w literale słownika — wcześniejsza wartość zostanie nadpisana
+narzedzia/lint_przyklad.ax:16:8: L009 przypisanie zmiennej 'z' do samej siebie
+narzedzia/lint_przyklad.ax:17:1: L006 nazwa 'str' przesłania wbudowaną funkcję/typ — wybierz inną nazwę
+Ostrzeżenia: 12
+[exit 1]

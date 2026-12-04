@@ -1,0 +1,38 @@
+# Modyfikatory dostępu, właściwości, pola statyczne, readonly.
+class Konto {
+    private saldo: f64 = 0;
+    protected historia: List<str>;
+    static liczba_kont: int = 0;
+    readonly numer: int;
+    prop wlasciciel: str { get; set; } = "?";
+    prop id: int { get; private set; }
+    _limit: f64? = none;
+    con(numer: int) { this.numer = numer; historia = List<str>(); liczba_kont += 1; id = numer * 10; }
+    prop stan: f64 => saldo;
+    prop limit: f64 {
+        get { return _limit ?? 100.0; }
+        set { if value < 0 { raise ValueError("limit < 0"); } _limit = value; }
+    }
+    met wplac(k: f64) { saldo += k; historia.append(f"+{k}"); }
+    private met tajne() { return "sekret"; }
+    met jawne() { return tajne(); }
+    fun(int) ile() { return liczba_kont; }
+}
+class Oszczednosciowe(Konto) {
+    met hist() { return historia; }
+    met zle() { return saldo; }
+}
+k = Konto(1); k.wplac(50); k.wlasciciel = "Ewa";
+print(k.stan, k.wlasciciel, k.id, Konto.liczba_kont, Konto.ile(), k.jawne(), k.numer, k.limit);
+k.limit = 500; print(k.limit);
+Konto(2); print(Konto.liczba_kont, Konto.ile());
+try { print(k.saldo); } except AttributeError as e { print("AttributeError:", e); }
+try { print(k.tajne()); } except AttributeError as e { print("AttributeError:", e); }
+try { print(k.historia); } except AttributeError as e { print("AttributeError:", e); }
+try { k.numer = 5; } except AttributeError as e { print("AttributeError:", e); }
+try { k.stan = 1; } except AttributeError as e { print("AttributeError:", e); }
+try { k.id = 3; } except AttributeError as e { print("AttributeError:", e); }
+try { k.limit = -1; } except ValueError as e { print("ValueError:", e); }
+try { print(Oszczednosciowe(3).zle()); } except AttributeError as e { print("AttributeError:", e); }
+print(Oszczednosciowe(4).hist(), Konto.liczba_kont);
+Konto.liczba_kont = 0; print(Konto.ile());

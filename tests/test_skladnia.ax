@@ -1,0 +1,107 @@
+# typy i zmienne
+x = 10;
+x = "hello";
+a: i32 = 10;
+b: f32 = 12.5;
+print(x, a, b, type(a), type(b));
+const PI = 3.14159;
+c: f64 = 3;
+print(c);
+
+# bloki jako wyrażenia (ostatnie wyrażenie przed '}' jest wartością bloku)
+znak = if a > 0 { 1 } elif a < 0 { -1 } else { 0 };
+print("znak", znak);
+w = do {
+    t = a * 2;
+    t + 1
+};
+print("do", w);
+
+# zasięg blokowy
+fun f(dane) {
+    suma = 0;
+    for x in dane {
+        kw = x * x;
+        suma += kw;
+    }
+    return suma;
+}
+print("f", f([1, 2, 3]));
+
+# typ zwracany w nawiasie
+fun(i32) dodaj(a: i32, b: i32) { return a + b; }
+fun(str?) szukaj(d, k) { return d.get(k); }
+print(dodaj(2, 3), szukaj({"a": "x"}, "a"), szukaj({:}, "b"));
+try { fun(i32) zly() { return "tekst"; } zly(); } except TypeError as e { print("TypeError:", e); }
+
+# rozpakowanie
+p, q = 1, 2;
+p, q = q, p;
+pierwszy, *reszta = [1, 2, 3, 4];
+print(p, q, pierwszy, reszta);
+
+# slowniki, zbiory
+d = {"a": 1, "b": 2};
+pusty = {:};
+s = set{1, 2, 2, 3};
+print(d, pusty, s, set{});
+print({k: v * 10 for k, v in d.items()});
+print([i * i for i in range(0, 10) if i % 2 == 0]);
+
+# lambdy
+kw = lambda x => x * x;
+dod = lambda (a: i32, b: i32) -> i32 => a + b;
+obs = lambda (e) {
+    y = e + 1;
+    return y * 2;
+};
+print(kw(5), dod(2, 3), obs(1));
+
+# lancuch wywolan w nowych liniach
+wynik = [5, 3, 8, 1]
+    .where(_ > 2)
+    .order_by(_)
+    .select(_ * 10)
+    .to_list();
+print(wynik);
+
+suma = 1 +
+       2 +
+       3;
+print(suma);
+
+# f-stringi
+imie = "Łukasz";
+print(f"{imie:>10}|{3.14159:.2f}|{42:05d}|{1234567:,}|{imie!r}");
+print(f"{a=}");
+
+# labels
+zewn: for i in 0 to 4 {
+    for j in 0 to 4 {
+        if i * j == 6 { print("znaleziono", i, j); break zewn; }
+    }
+}
+
+# for-else
+for i in range(0, 3) { pass; } else { print("bez break"); }
+
+# while
+n = 0;
+while n < 3 { n += 1; }
+print("n", n);
+
+# walrus
+if (m := len("abc")) > 2 { print("m", m); }
+
+# koalescencja i ?.
+nic = none;
+print(nic ?? "domyslne", nic?.cos);
+
+# range by
+print((0 to 9 step 3).to_list(), list(10 to 1 step -3), list(range(0, 10, 3)), 1 to 5);
+
+# potęga ^ (alias **), XOR jako słowo kluczowe, przesunięcia bitowe
+print(2 ^ 10, 3 ^ 2 ^ 2, -3 ^ 2, (1 + 1) ^ 0.5, 6 xor 3, 1 << 20, 1024 >> 3, 5 & 3, 5 | 3);
+k = 3; k ^= 3; print(k);
+print(match 42 { case 0 to 9 => "jedna cyfra", case 10 to 99 => "dwie cyfry", case _ => "więcej" });
+print("ąęółśżźćń".upper(), len("zażółć"));

@@ -1,0 +1,14 @@
+TypeError: Wynik.Ok: oczekiwano typu f64 (T), otrzymano str ('tekst')
+Wynik.Ok(2.0) true Wynik.Ok('dowolne')
+ok 2.0
+TypeError: x: oczekiwano typu int (T), otrzymano str ('x')
+Box<int>
+Para<str, f64> Para<str, f64>
+<class 'List<int>'> <class 'Dict<str, f64>'> <class 'Set<str>'> <class 'list'>
+Box<int> Box<str> Box
+TypeError: v: oczekiwano typu int (T), otrzymano str ('x')
+L7 L1
+TypeError: maks: typ Tylko nie spełnia ograniczenia T: Drukowalny
+L9
+TypeError: Pudlo<Tylko>: typ Tylko nie spełnia ograniczenia T: Drukowalny
+[exit 0]

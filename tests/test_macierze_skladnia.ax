@@ -1,0 +1,7 @@
+A = mat[4, 1; 2, 3]; b = mat[1; 2];
+x = A \ b; print(x, norm(A * x - b) < 1e-12);
+print(A', A'', (A * 2)', mat[1, 2, 3]');
+print(A[end, :], A[0, end], A[end, end], A[end - 1, 0]);
+v = [10, 20, 30, 40]; print(v[end], v[end - 1], v[1:end], "abc"[end]);
+s = 'tekst'; d = {'a': 1}; print(s, d['a'], b'xy', f'{s}');
+print(A \ b * 2);

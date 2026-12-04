@@ -1,0 +1,19 @@
+import math;
+import os;
+from json import loads, dumps;
+import re as wyr;
+fun f(x, list) {
+    nieuzywana = 5;
+    _celowo = 1;
+    y = x * 2;
+    if x == none { return 0; }
+    if y != none and x == true { return 1; }
+    return y;
+    print("martwy");
+}
+try { f(1, 2); } except { pass }
+d = {"a": 1, "b": 2, "a": 3};
+z = 1; z = z;
+str = "zle";
+print(dumps(d), math.pi);
+class K { met m() { a = 1; } }

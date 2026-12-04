@@ -1,0 +1,16 @@
+Axiom 0.2.0 (etap 1: Axiom Core — interpreter)
+Wpisz exit() aby zakończyć. Bloki w { } mogą obejmować wiele linii;
+w konsoli ';' po ostatniej instrukcji można pominąć. Strzałki: historia i edycja,
+Tab: podpowiedzi, %time <wyrażenie>: pomiar czasu.
+>>> 3
+>>> >>> 20
+>>> ... ... >>> 100
+>>> [1, 4, 9, 16]
+>>> ... 'tekstciąg dalszy'
+>>> >>> ... >>> 6
+>>> >>> koniec
+>>> Ślad wywołań (najnowsze na końcu):
+  <repl>:1
+NameError: nazwa 'nieznana' nie jest zdefiniowana
+<repl>:1:8: błąd składni: oczekiwano wyrażenia, napotkano '*'
+[exit 0]

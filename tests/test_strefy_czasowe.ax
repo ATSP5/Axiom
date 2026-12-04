@@ -1,0 +1,50 @@
+## Strefy czasowe: timezone (stałe przesunięcie), ZoneInfo (baza IANA), datetime ze strefą.
+from datetime import datetime, timedelta, timezone, UTC;
+from zoneinfo import ZoneInfo;
+
+# stałe przesunięcie
+cet = timezone(timedelta(hours = 1));
+print(timezone.utc, cet, repr(cet), timezone(timedelta(hours = -5, minutes = -30), "X"));
+d = datetime(2026, 1, 15, 12, 30, tzinfo = cet);
+print(d, d.isoformat(), d.utcoffset(), d.tzname());
+print(repr(d));
+print(d.timestamp(), datetime.fromtimestamp(d.timestamp(), UTC));
+
+# ZoneInfo: zima / lato, skróty, %z %Z
+waw = ZoneInfo("Europe/Warsaw");
+print(waw, repr(waw));
+zima = datetime(2026, 1, 15, 12, 0, tzinfo = waw);
+lato = datetime(2026, 7, 15, 12, 0, tzinfo = waw);
+print(zima.isoformat(), zima.tzname(), lato.isoformat(), lato.tzname());
+print(lato.strftime("%Y-%m-%d %H:%M %z %Z"));
+
+# przeliczanie stref
+ny = ZoneInfo("America/New_York");
+print(lato.astimezone(ny), lato.astimezone(UTC), lato.astimezone(ZoneInfo("Asia/Tokyo")));
+print(lato.astimezone(ny) == lato, lato.astimezone(UTC) - zima);
+
+# zmiana czasu: dodawanie timedelta działa na czasie ściennym (jak w Pythonie)
+przed = datetime(2026, 3, 29, 1, 30, tzinfo = waw);
+print(przed + timedelta(hours = 1), (przed + timedelta(hours = 1)).utcoffset());
+po = datetime(2026, 3, 29, 3, 30, tzinfo = waw);
+print(po - przed);                                    # 1 godzina w UTC
+print(datetime(2026, 10, 25, 2, 30, tzinfo = waw).tzname());   # niejednoznaczna godzina: CEST (fold = 0)
+print(datetime(2026, 10, 25, 1, 0, tzinfo = UTC).astimezone(waw), datetime(2026, 10, 25, 0, 30, tzinfo = UTC).astimezone(waw));
+print(repr(datetime(2026, 10, 25, 1, 0, tzinfo = UTC).astimezone(waw)), datetime(2026, 10, 25, 2, 30, tzinfo = waw, fold = 1).tzname());
+
+# fromisoformat ze strefą, replace(tzinfo)
+e = datetime.fromisoformat("2026-11-26T10:00:00+05:30");
+print(e, e.utcoffset(), datetime.fromisoformat("2026-11-26T10:00:00Z").tzinfo);
+print(e.replace(tzinfo = none), e.replace(tzinfo = UTC));
+print(datetime.now(waw).tzinfo == waw, datetime.now(UTC).tzname());
+
+# porównania i błędy
+print(datetime(2026, 1, 1, 12, tzinfo = UTC) == datetime(2026, 1, 1, 13, tzinfo = cet), datetime(2026, 1, 1) == datetime(2026, 1, 1, tzinfo = UTC));
+try { print(datetime(2026, 1, 1) < datetime(2026, 1, 1, tzinfo = UTC)); } except TypeError as x { print("TypeError:", x); }
+try { print(datetime(2026, 1, 1) - datetime(2026, 1, 1, tzinfo = UTC)); } except TypeError as x { print("TypeError:", x); }
+try { ZoneInfo("Mars/Olympus"); } except KeyError as x { print("KeyError:", x); }
+try { datetime(2026, 1, 1, tzinfo = "UTC"); } except TypeError as x { print("TypeError:", x); }
+try { timezone(timedelta(hours = 25)); } except ValueError as x { print("ValueError:", x); }
+import zoneinfo;
+strefy = zoneinfo.available_timezones();
+print("Europe/Warsaw" in strefy, len(strefy) > 300);

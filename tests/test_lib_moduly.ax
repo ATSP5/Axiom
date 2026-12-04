@@ -1,0 +1,47 @@
+from collections import deque, Counter, defaultdict, OrderedDict, namedtuple;
+import heapq; import bisect; import textwrap; import string; import fractions; import configparser; import argparse;
+import logging; import pathlib; import tempfile; import os;
+
+d = deque([1, 2, 3], maxlen = 4); d.append(4); d.append(5); d.appendleft(0); d.rotate(1);
+print(list(d), len(d), d.pop(), d.popleft());
+c = Counter("abrakadabra");
+print(c["a"], c["z"], c.most_common(2));
+dd = defaultdict(list); dd["x"].append(1); dd["x"].append(2); print(dd["x"], len(dd));
+P = namedtuple("P", ["x", "y"]); p = P(1, 2); print(p.x + p.y, p);
+od = OrderedDict(); od["b"] = 1; od["a"] = 2; print(list(od.keys()));
+
+h = []; for x in [5, 1, 8, 3, 2] { heapq.heappush(h, x); }
+print(heapq.heappop(h), heapq.heappop(h), heapq.nsmallest(2, [9, 4, 7, 1]), heapq.nlargest(2, [9, 4, 7, 1]));
+a = [1, 3, 3, 7]; print(bisect.bisect_left(a, 3), bisect.bisect_right(a, 3)); bisect.insort(a, 5); print(a);
+
+print(textwrap.wrap("Ala ma kota a kot ma Ale i psa", 10));
+print(textwrap.dedent("    a\n      b"));
+print(string.ascii_lowercase[:5], string.digits, string.Template("$x i ${y}").substitute(x = 1, y = "dwa"));
+
+F = fractions.Fraction;
+print(F(1, 3) + F(1, 6), F("3/4") * 2, F(0.75), F(6, 4) == F(3, 2), float(F(1, 4)));
+
+cp = configparser.ConfigParser();
+cp.read_string("[baza]\nhost = localhost\nport = 5432\n; komentarz\n[inne]\nflaga = tak");
+print(cp.sections(), cp.get("baza", "host"), cp.getint("baza", "port"), cp.getboolean("inne", "flaga"));
+
+ap = argparse.ArgumentParser(description = "test");
+ap.add_argument("plik");
+ap.add_argument("-n", "--liczba", type = int, default = 3);
+ap.add_argument("-v", "--verbose", action = "store_true");
+ns = ap.parse_args(["dane.txt", "-n", "7", "-v"]);
+print(ns.plik, ns.liczba, ns.verbose);
+
+zapis = "";
+with tempfile.TemporaryDirectory() as tmp {
+    pth = pathlib.Path(tmp) / "a" / "plik.txt";
+    pth.parent.mkdir(parents = true);
+    pth.write_text("zawartość");
+    print(pth.name, pth.suffix, pth.stem, pth.exists(), pth.read_text(), [q.name for q in (pathlib.Path(tmp) / "a").iterdir()]);
+    log = logging.getLogger("t");
+    logging.basicConfig(level = logging.INFO, format = "%(levelname)s:%(name)s:%(message)s", filename = str(pathlib.Path(tmp) / "log.txt"));
+    log.debug("nie"); log.info("tak %d", 5); log.warning("uwaga");
+    print(open(str(pathlib.Path(tmp) / "log.txt")).read().strip());
+    zapis = tmp;
+}
+print(os.path.exists(zapis));

@@ -1,0 +1,93 @@
+## Moduł `logging` — dziennik zdarzeń z poziomami, formatem i zapisem do pliku.
+import sys;
+import time;
+
+const DEBUG = 10;
+const INFO = 20;
+const WARNING = 30;
+const ERROR = 40;
+const CRITICAL = 50;
+
+_nazwy = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"};
+_rejestr = {:};
+_ustawienia = {"poziom": WARNING, "format": "%(levelname)s:%(name)s:%(message)s", "datefmt": "%Y-%m-%d %H:%M:%S", "plik": none, "cele": []};
+
+## Nazwa poziomu (`getLevelName(30) == "WARNING"`).
+fun(str) getLevelName(poziom: int) { return _nazwy.get(poziom, f"Level {poziom}"); }
+
+fun _sformatuj(nazwa: str, poziom: int, komunikat: str) {
+    pola = {"levelname": getLevelName(poziom), "name": nazwa, "message": komunikat, "levelno": poziom,
+            "asctime": time.strftime(_ustawienia["datefmt"])};
+    return _ustawienia["format"] % pola;
+}
+
+fun _wypisz(nazwa: str, poziom: int, komunikat: str) {
+    linia = _sformatuj(nazwa, poziom, komunikat) + "\n";
+    for cel in _ustawienia["cele"] { cel(linia); }
+    if _ustawienia["plik"] is not none {
+        f = open(_ustawienia["plik"], "a");
+        f.write(linia);
+        f.close();
+    } elif len(_ustawienia["cele"]) == 0 {
+        sys.stderr.write(linia);
+    }
+}
+
+class Logger {
+    con(nazwa: str) { this.name = nazwa; this.level = none; }
+    met setLevel(poziom: int) { this.level = poziom; }
+    met(int) getEffectiveLevel() { return level if level is not none else _ustawienia["poziom"]; }
+    met(bool) isEnabledFor(poziom: int) { return poziom >= this.getEffectiveLevel(); }
+    met log(poziom: int, komunikat, *args) {
+        if not this.isEnabledFor(poziom) { return; }
+        tekst = str(komunikat);
+        if len(args) > 0 { tekst = tekst % args; }
+        _wypisz(name, poziom, tekst);
+    }
+    met debug(komunikat, *args) { this.log(DEBUG, komunikat, *args); }
+    met info(komunikat, *args) { this.log(INFO, komunikat, *args); }
+    met warning(komunikat, *args) { this.log(WARNING, komunikat, *args); }
+    met error(komunikat, *args) { this.log(ERROR, komunikat, *args); }
+    met critical(komunikat, *args) { this.log(CRITICAL, komunikat, *args); }
+    ## Zapisuje komunikat błędu razem z opisem wyjątku.
+    met exception(komunikat, wyjatek = none) {
+        this.log(ERROR, str(komunikat) + ("" if wyjatek is none else f": {type(wyjatek).__name__}: {wyjatek}"));
+    }
+}
+
+## Zwraca dziennik o podanej nazwie (ten sam obiekt przy kolejnych wywołaniach).
+fun getLogger(nazwa: str = "root") {
+    if nazwa not in _rejestr { _rejestr[nazwa] = Logger(nazwa); }
+    return _rejestr[nazwa];
+}
+
+## Konfiguracja: `level`, `format` (pola `%(asctime)s %(levelname)s %(name)s %(message)s`), `datefmt`, `filename`,
+## `handler` (funkcja przyjmująca gotową linię tekstu).
+fun basicConfig(level: int? = none, format: str? = none, datefmt: str? = none, filename: str? = none, handler = none) {
+    if level is not none { _ustawienia["poziom"] = level; }
+    if format is not none { _ustawienia["format"] = format; }
+    if datefmt is not none { _ustawienia["datefmt"] = datefmt; }
+    if filename is not none { _ustawienia["plik"] = filename; }
+    if handler is not none { _ustawienia["cele"].append(handler); }
+}
+
+fun debug(komunikat, *args) { getLogger().debug(komunikat, *args); }
+fun info(komunikat, *args) { getLogger().info(komunikat, *args); }
+fun warning(komunikat, *args) { getLogger().warning(komunikat, *args); }
+fun error(komunikat, *args) { getLogger().error(komunikat, *args); }
+fun critical(komunikat, *args) { getLogger().critical(komunikat, *args); }
+
+test "logging" {
+    linie = [];
+    basicConfig(level = INFO, format = "%(levelname)s [%(name)s] %(message)s", handler = l => linie.append(l));
+    log = getLogger("app");
+    log.debug("niewidoczne");
+    log.info("start %d z %d", 1, 3);
+    log.warning("uwaga");
+    getLogger("app").setLevel(ERROR);
+    log.warning("pominięte");
+    log.error("błąd: %s", "plik");
+    info("z modułu");
+    assert(linie == ["INFO [app] start 1 z 3\n", "WARNING [app] uwaga\n", "ERROR [app] błąd: plik\n", "INFO [root] z modułu\n"]);
+    assert(getLogger("app") is log and getLevelName(WARNING) == "WARNING" and log.isEnabledFor(CRITICAL));
+}

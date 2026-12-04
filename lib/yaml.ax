@@ -1,0 +1,418 @@
+## Moduł `yaml` — odczyt i zapis YAML (podzbiór używany w plikach konfiguracyjnych):
+## mapowania i listy blokowe, zapis skrócony `[a, b]` / `{k: v}`, teksty w cudzysłowach, bloki `|` i `>`,
+## komentarze, wiele dokumentów (`---`), liczby, `true`/`false`, `null`/`~`.
+## Nieobsługiwane: kotwice i aliasy (`&`, `*`), znaczniki typów (`!!`), klucze złożone (`? `).
+##
+## ```axiom
+## import yaml;
+## cfg = yaml.safe_load(open("config.yaml").read());
+## print(yaml.dump({"serwer": {"port": 8080, "hosty": ["a", "b"]}}));
+## ```
+
+class YAMLError(ValueError) { }
+
+fun _blad(nr: int, tekst: str) { raise YAMLError(f"YAML (linia {nr + 1}): {tekst}"); }
+
+## Usuwa komentarz `# ...` spoza tekstów w cudzysłowach.
+fun(str) _bez_komentarza(s: str) {
+    q = "";
+    i = 0;
+    while i < len(s) {
+        c = s[i];
+        if q != "" {
+            if c == "\\" and q == "\"" { i += 2; continue; }
+            if c == q { q = ""; }
+        } elif c == "\"" or c == "'" {
+            if i == 0 or s[i - 1] in " \t[{,:-" { q = c; }
+        } elif c == "#" and (i == 0 or s[i - 1] == " " or s[i - 1] == "\t") { return s[:i].rstrip(); }
+        i += 1;
+    }
+    return s.rstrip();
+}
+
+fun _skalar(t: str, nr: int) {
+    t = t.strip();
+    if t == "" or t == "~" or t == "null" or t == "Null" or t == "NULL" { return none; }
+    if t in ("true", "True", "TRUE") { return true; }
+    if t in ("false", "False", "FALSE") { return false; }
+    if t.startswith("\"") {
+        if not t.endswith("\"") or len(t) < 2 { _blad(nr, "niezamknięty cudzysłów"); }
+        w = ""; i = 1;
+        while i < len(t) - 1 {
+            c = t[i];
+            if c == "\\" and i + 1 < len(t) - 1 {
+                n = t[i + 1];
+                if n == "n" { w += "\n"; } elif n == "t" { w += "\t"; } elif n == "r" { w += "\r"; }
+                elif n == "0" { w += "\0"; } elif n == "u" { w += chr(int(t[i + 2:i + 6], 16)); i += 4; }
+                else { w += n; }
+                i += 2;
+                continue;
+            }
+            w += c; i += 1;
+        }
+        return w;
+    }
+    if t.startswith("'") {
+        if not t.endswith("'") or len(t) < 2 { _blad(nr, "niezamknięty apostrof"); }
+        return t[1:len(t) - 1].replace("''", "'");
+    }
+    if t.startswith("[") or t.startswith("{") { return _flow(t, nr); }
+    b = t.replace("_", "");
+    try {
+        if b.startswith("0x") or b.startswith("0X") { return int(b[2:], 16); }
+        if b.startswith("0o") { return int(b[2:], 8); }
+        if b.lstrip("+-").isdigit() { return int(b); }
+    } except ValueError { }
+    if t in (".inf", "+.inf", ".Inf") { return float("inf"); }
+    if t in ("-.inf", "-.Inf") { return float("-inf"); }
+    if t in (".nan", ".NaN") { return float("nan"); }
+    try {
+        if any([ch.isdigit() for ch in b]) and all([ch in "0123456789+-.eE" for ch in b]) { return float(b); }
+    } except ValueError { }
+    return t;
+}
+
+## Zapis skrócony: [a, b, {c: d}] i {k: v, l: [1, 2]}.
+fun _flow(t: str, nr: int) {
+    poz = [0];
+    fun ws() { while poz[0] < len(t) and t[poz[0]] in " \t\n" { poz[0] += 1; } }
+    fun element(konce: str) {
+        ws();
+        if poz[0] >= len(t) { _blad(nr, "niezakończony zapis [..] / {..}"); }
+        c = t[poz[0]];
+        if c == "[" {
+            poz[0] += 1; wynik = [];
+            ws();
+            if poz[0] < len(t) and t[poz[0]] == "]" { poz[0] += 1; return wynik; }
+            while true {
+                wynik.append(element(",]"));
+                ws();
+                if poz[0] >= len(t) { _blad(nr, "brak ']'"); }
+                if t[poz[0]] == "," { poz[0] += 1; ws(); if poz[0] < len(t) and t[poz[0]] == "]" { poz[0] += 1; return wynik; } continue; }
+                if t[poz[0]] == "]" { poz[0] += 1; return wynik; }
+                _blad(nr, f"nieoczekiwany znak '{t[poz[0]]}' w liście");
+            }
+        }
+        if c == "{" {
+            poz[0] += 1; wynik = {:};
+            ws();
+            if poz[0] < len(t) and t[poz[0]] == "}" { poz[0] += 1; return wynik; }
+            while true {
+                k = element(":,}");
+                ws();
+                v = none;
+                if poz[0] < len(t) and t[poz[0]] == ":" { poz[0] += 1; v = element(",}"); ws(); }
+                wynik[k] = v;
+                if poz[0] >= len(t) { _blad(nr, "brak '}'"); }
+                if t[poz[0]] == "," { poz[0] += 1; ws(); if poz[0] < len(t) and t[poz[0]] == "}" { poz[0] += 1; return wynik; } continue; }
+                if t[poz[0]] == "}" { poz[0] += 1; return wynik; }
+                _blad(nr, f"nieoczekiwany znak '{t[poz[0]]}' w słowniku");
+            }
+        }
+        if c == "\"" or c == "'" {
+            p = poz[0] + 1;
+            while p < len(t) {
+                if t[p] == "\\" and c == "\"" { p += 2; continue; }
+                if t[p] == c { if c == "'" and p + 1 < len(t) and t[p + 1] == "'" { p += 2; continue; } break; }
+                p += 1;
+            }
+            s = t[poz[0]:p + 1];
+            poz[0] = p + 1;
+            return _skalar(s, nr);
+        }
+        p = poz[0];
+        while p < len(t) and not (t[p] in konce and (t[p] != ":" or p + 1 >= len(t) or t[p + 1] in " ,}]")) { p += 1; }
+        s = t[poz[0]:p];
+        poz[0] = p;
+        return _skalar(s, nr);
+    }
+    w = element("");
+    ws();
+    if poz[0] != len(t) { _blad(nr, "nadmiarowe znaki po zapisie [..] / {..}"); }
+    return w;
+}
+
+class _Linia { con(nr: int, wciecie: int, tekst: str) { this.nr = nr; this.wciecie = wciecie; this.tekst = tekst; } }
+
+## Pozycja dwukropka rozdzielającego klucz i wartość (poza cudzysłowami i nawiasami); -1 gdy brak.
+fun(int) _dwukropek(s: str) {
+    q = ""; gl = 0;
+    for i in range(len(s)) {
+        c = s[i];
+        if q != "" { if c == q { q = ""; } continue; }
+        if c == "\"" or c == "'" { if i == 0 { q = c; } continue; }
+        if c in "[{" { gl += 1; } elif c in "]}" { gl -= 1; }
+        elif c == ":" and gl == 0 and (i + 1 == len(s) or s[i + 1] == " " or s[i + 1] == "\t") { return i; }
+    }
+    return -1;
+}
+
+class _Parser {
+    con(linie: list, surowe: list) { this.l = linie; this.surowe = surowe; this.i = 0; }
+
+    met wezel(wciecie: int) {
+        if i >= len(l) { return none; }
+        ln = l[i];
+        if ln.wciecie < wciecie { return none; }
+        if ln.tekst.startswith("- ") or ln.tekst == "-" { return lista(ln.wciecie); }
+        if _dwukropek(ln.tekst) >= 0 { return mapa(ln.wciecie); }
+        # skalar wieloliniowy (zwykły tekst łamany na kilka linii)
+        czesci = [];
+        start = ln.nr;
+        while i < len(l) and l[i].wciecie >= wciecie { czesci.append(l[i].tekst); this.i += 1; }
+        return _skalar(" ".join(czesci), start);
+    }
+
+    met lista(wciecie: int) {
+        wynik = [];
+        while i < len(l) and l[i].wciecie == wciecie and (l[i].tekst.startswith("- ") or l[i].tekst == "-") {
+            ln = l[i];
+            reszta = ln.tekst[1:].lstrip(" ");
+            if reszta == "" { this.i += 1; wynik.append(wezel(wciecie + 1)); continue; }
+            # "- klucz: wartość" — mapa zaczynająca się w linii elementu listy
+            nowe = wciecie + (len(ln.tekst) - len(reszta));
+            l[i] = _Linia(ln.nr, nowe, reszta);
+            wynik.append(wezel(nowe));
+        }
+        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, "nieoczekiwane wcięcie"); }
+        return wynik;
+    }
+
+    met mapa(wciecie: int) {
+        wynik = {:};
+        while i < len(l) and l[i].wciecie == wciecie {
+            ln = l[i];
+            if ln.tekst.startswith("- ") { _blad(ln.nr, "element listy w miejscu klucza mapy"); }
+            k = _dwukropek(ln.tekst);
+            if k < 0 { _blad(ln.nr, "oczekiwano 'klucz: wartość'"); }
+            klucz = _skalar(ln.tekst[:k], ln.nr);
+            wart = ln.tekst[k + 1:].strip();
+            this.i += 1;
+            if wart == "" {
+                if i < len(l) and (l[i].wciecie > wciecie or (l[i].wciecie == wciecie and (l[i].tekst.startswith("- ") or l[i].tekst == "-"))) {
+                    wynik[klucz] = wezel(l[i].wciecie);
+                } else { wynik[klucz] = none; }
+            } elif wart[0] == "|" or wart[0] == ">" { wynik[klucz] = blok(wart, wciecie, ln.nr); }
+            elif (wart[0] == "[" or wart[0] == "{") and _skalar_niezamkniety(wart) {
+                # zapis skrócony na kilku liniach
+                t = wart;
+                while i < len(l) and _skalar_niezamkniety(t) { t += " " + l[i].tekst; this.i += 1; }
+                wynik[klucz] = _skalar(t, ln.nr);
+            } else { wynik[klucz] = _skalar(wart, ln.nr); }
+        }
+        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, "nieoczekiwane wcięcie"); }
+        return wynik;
+    }
+
+    ## Bloki tekstu: `|` zachowuje znaki nowej linii, `>` składa linie spacjami; `-` / `+` — końcowe znaki nowej linii.
+    met blok(naglowek: str, wciecie: int, nr: int) {
+        styl = naglowek[0];
+        chomp = "-" if "-" in naglowek else ("+" if "+" in naglowek else "");
+        # surowe linie źródła po linii nagłówka
+        wiersze = [];
+        j = nr + 1;
+        bazowe = -1;
+        while j < len(surowe) {
+            s = surowe[j].rstrip("\r");
+            if s.strip() == "" { wiersze.append(""); j += 1; continue; }
+            w = len(s) - len(s.lstrip(" "));
+            if w <= wciecie { break; }
+            if bazowe < 0 { bazowe = w; }
+            if w < bazowe { break; }
+            wiersze.append(s[bazowe:]);
+            j += 1;
+        }
+        # pomijamy linie przetworzone (l zawiera tylko niepuste)
+        while i < len(l) and l[i].nr < j { this.i += 1; }
+        while len(wiersze) > 0 and wiersze[-1] == "" and chomp != "+" { wiersze.pop(); }
+        tekst = "";
+        if styl == "|" { tekst = "\n".join(wiersze); }
+        else {
+            for (k, w) in enumerate(wiersze) {
+                if w == "" { tekst += "\n"; }
+                elif k > 0 and wiersze[k - 1] != "" { tekst += " " + w; }
+                else { tekst += w; }
+            }
+        }
+        return tekst if chomp == "-" else tekst + "\n";
+    }
+}
+
+fun(bool) _skalar_niezamkniety(t: str) {
+    gl = 0; q = "";
+    for c in t {
+        if q != "" { if c == q { q = ""; } continue; }
+        if c == "\"" or c == "'" { q = c; } elif c in "[{" { gl += 1; } elif c in "]}" { gl -= 1; }
+    }
+    return gl > 0;
+}
+
+fun _dokument(surowe: list, od: int, do_: int) {
+    linie = [];
+    for nr in range(od, do_) {
+        s = surowe[nr].rstrip("\r");
+        if "\t" in s[:len(s) - len(s.lstrip())] { _blad(nr, "tabulator we wcięciu (YAML wymaga spacji)"); }
+        t = _bez_komentarza(s);
+        if t.strip() == "" { continue; }
+        w = len(t) - len(t.lstrip(" "));
+        linie.append(_Linia(nr, w, t.strip()));
+    }
+    if len(linie) == 0 { return none; }
+    p = _Parser(linie, surowe);
+    w = p.wezel(linie[0].wciecie);
+    if p.i < len(linie) { _blad(linie[p.i].nr, "nieoczekiwana zawartość (sprawdź wcięcia)"); }
+    return w;
+}
+
+## Wszystkie dokumenty ze strumienia (rozdzielone `---`).
+fun safe_load_all(tekst: str) {
+    surowe = tekst.split("\n");
+    granice = [];
+    for (nr, s) in enumerate(surowe) {
+        if s.rstrip() == "---" or s.startswith("--- ") or s.rstrip() == "..." { granice.append(nr); }
+    }
+    wynik = [];
+    start = 0;
+    for g in granice + [len(surowe)] {
+        if g > start or (g == start and len(wynik) == 0 and g == len(surowe)) {
+            d = _dokument(surowe, start, g);
+            if d is not none or g != start { wynik.append(d); }
+        }
+        if g < len(surowe) and surowe[g].startswith("--- ") {   # "--- wartość" w linii separatora
+            surowe[g] = "    " + surowe[g][4:];
+            start = g;
+        } else { start = g + 1; }
+    }
+    return [d for d in wynik if d is not none] if len(wynik) > 1 else wynik;
+}
+
+## Pierwszy (jedyny) dokument YAML jako słownik / lista / wartość.
+fun safe_load(tekst: str) {
+    docs = safe_load_all(tekst);
+    if len(docs) == 0 { return none; }
+    if len(docs) > 1 { raise YAMLError("YAML: strumień zawiera kilka dokumentów — użyj safe_load_all"); }
+    return docs[0];
+}
+fun load(tekst: str) { return safe_load(tekst); }
+
+# ---------------------------------------------------------------- zapis
+const _SPECJALNE = ":#{}[],&*?|<>=!%@`\"'";
+
+fun(str) _tekst(s: str) {
+    if s == "" { return "''"; }
+    potrzebny = s.strip() != s or s[0] in _SPECJALNE or s[0] == "-" or ": " in s or " #" in s or "\n" in s or "\t" in s;
+    if not potrzebny and s in ("true", "false", "null", "~", "True", "False", "yes", "no", "on", "off") { potrzebny = true; }
+    if not potrzebny and not isinstance(_skalar(s, 0), str) { potrzebny = true; }
+    if not potrzebny { return s; }
+    w = "\"";
+    for c in s {
+        if c == "\"" { w += "\\\""; } elif c == "\\" { w += "\\\\"; } elif c == "\n" { w += "\\n"; } elif c == "\t" { w += "\\t"; }
+        else { w += c; }
+    }
+    return w + "\"";
+}
+fun(str) _skalar_tekst(v) {
+    if v is none { return "null"; }
+    if v is true { return "true"; }
+    if v is false { return "false"; }
+    if isinstance(v, int) { return str(v); }
+    if isinstance(v, float) {
+        if v != v { return ".nan"; }
+        if v == float("inf") { return ".inf"; }
+        if v == float("-inf") { return "-.inf"; }
+        return repr(v);
+    }
+    return _tekst(str(v));
+}
+fun _pusty_zbior(v) { return (isinstance(v, dict) and len(v) == 0) or (isinstance(v, (list, tuple)) and len(v) == 0); }
+
+fun _zrzut(v, wc: int, linie: list, sort_keys: bool) {
+    ind = " " * wc;
+    if isinstance(v, dict) {
+        klucze = sorted(v.keys(), key = k => str(k)) if sort_keys else list(v.keys());
+        for k in klucze {
+            w = v[k];
+            kt = _skalar_tekst(k);
+            if (isinstance(w, dict) or isinstance(w, (list, tuple))) and not _pusty_zbior(w) {
+                linie.append(f"{ind}{kt}:");
+                _zrzut(w, wc + (2 if isinstance(w, dict) else 0), linie, sort_keys);
+            } elif isinstance(w, str) and "\n" in w.rstrip("\n") {
+                linie.append(f"{ind}{kt}: |" + ("" if w.endswith("\n") else "-"));
+                for s in w.rstrip("\n").split("\n") { linie.append(f"{ind}  {s}" if s != "" else ""); }
+            } else { linie.append(f"{ind}{kt}: " + ("{}" if isinstance(w, dict) and len(w) == 0 else ("[]" if _pusty_zbior(w) else _skalar_tekst(w)))); }
+        }
+        return;
+    }
+    if isinstance(v, (list, tuple)) {
+        for w in v {
+            if isinstance(w, dict) and len(w) > 0 {
+                pod = [];
+                _zrzut(w, wc + 2, pod, sort_keys);
+                linie.append(f"{ind}- " + pod[0].lstrip());
+                for s in pod[1:] { linie.append(s); }
+            } elif isinstance(w, (list, tuple)) and len(w) > 0 {
+                linie.append(f"{ind}-");
+                _zrzut(w, wc + 2, linie, sort_keys);
+            } else { linie.append(f"{ind}- " + ("{}" if isinstance(w, dict) else ("[]" if _pusty_zbior(w) else _skalar_tekst(w)))); }
+        }
+        return;
+    }
+    linie.append(ind + _skalar_tekst(v));
+}
+
+## Zapis do tekstu YAML (styl blokowy).
+fun(str) dump(dane, sort_keys: bool = false) {
+    if _pusty_zbior(dane) { return ("{}" if isinstance(dane, dict) else "[]") + "\n"; }
+    linie = [];
+    _zrzut(dane, 0, linie, sort_keys);
+    return "\n".join(linie) + "\n";
+}
+fun(str) safe_dump(dane, sort_keys: bool = false) { return dump(dane, sort_keys); }
+## Kilka dokumentów rozdzielonych `---`.
+fun(str) dump_all(dokumenty, sort_keys: bool = false) { return "---\n".join([dump(d, sort_keys) for d in dokumenty]); }
+
+test "yaml: odczyt" {
+    t = """
+# konfiguracja
+nazwa: "Serwer: główny"   # komentarz
+port: 8080
+debug: false
+wsp: 1.5e3
+puste:
+hosty:
+  - alfa
+  - 'beta # nie komentarz'
+  - port: 1
+    tryb: szybki
+zagniezdzone:
+  baza:
+    uzytkownik: admin
+    haslo: ~
+skrot: [1, 2, {a: b, c: [x, y]}]
+mapa: {k: v, "l": 2}
+opis: |
+  pierwsza linia
+  druga linia
+zlozony: >-
+  to jest
+  jeden akapit
+lista_list:
+-
+  - 1
+  - 2
+""";
+    d = safe_load(t);
+    assert(d["nazwa"] == "Serwer: główny" and d["port"] == 8080 and d["debug"] == false and d["wsp"] == 1500.0 and d["puste"] is none);
+    assert(d["hosty"] == ["alfa", "beta # nie komentarz", {"port": 1, "tryb": "szybki"}]);
+    assert(d["zagniezdzone"]["baza"] == {"uzytkownik": "admin", "haslo": none});
+    assert(d["skrot"] == [1, 2, {"a": "b", "c": ["x", "y"]}] and d["mapa"] == {"k": "v", "l": 2});
+    assert(d["opis"] == "pierwsza linia\ndruga linia\n" and d["zlozony"] == "to jest jeden akapit" and d["lista_list"] == [[1, 2]]);
+    assert(safe_load_all("a: 1\n---\nb: 2\n") == [{"a": 1}, {"b": 2}] and safe_load("- 1\n- 2") == [1, 2] and safe_load("") is none);
+    try { safe_load("a: 1\n  b: 2"); assert(false); } except YAMLError { }
+}
+test "yaml: zapis" {
+    d = {"nazwa": "x: y", "liczby": [1, 2.5, none, true], "zagn": {"a": [], "b": {:}, "c": "tekst\nw liniach"}, "lista": [{"k": 1, "l": 2}, [3, 4]], "s": "123"};
+    t = dump(d);
+    assert(safe_load(t) == d);
+    assert(dump({"b": 1, "a": 2}, sort_keys = true) == "a: 2\nb: 1\n" and dump([]) == "[]\n");
+}

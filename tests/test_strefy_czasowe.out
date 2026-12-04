@@ -1,0 +1,25 @@
+UTC UTC+01:00 timezone(timedelta(seconds=3600)) X
+2026-01-15 12:30:00+01:00 2026-01-15T12:30:00+01:00 1:00:00 UTC+01:00
+datetime(2026, 1, 15, 12, 30, 0, tzinfo=timezone(timedelta(seconds=3600)))
+1768476600.0 2026-01-15 11:30:00+00:00
+Europe/Warsaw zoneinfo.ZoneInfo(key='Europe/Warsaw')
+2026-01-15T12:00:00+01:00 CET 2026-07-15T12:00:00+02:00 CEST
+2026-07-15 12:00 +0200 CEST
+2026-07-15 06:00:00-04:00 2026-07-15 10:00:00+00:00 2026-07-15 19:00:00+09:00
+true 180 days, 23:00:00
+2026-03-29 02:30:00+01:00 1:00:00
+1:00:00
+CEST
+2026-10-25 02:00:00+01:00 2026-10-25 02:30:00+02:00
+datetime(2026, 10, 25, 2, 0, 0, fold=1, tzinfo=zoneinfo.ZoneInfo(key='Europe/Warsaw')) CET
+2026-11-26 10:00:00+05:30 5:30:00 UTC
+2026-11-26 10:00:00 2026-11-26 10:00:00+00:00
+true UTC
+true false
+TypeError: nie można porównać daty ze strefą czasową i daty bez strefy
+TypeError: nie można odjąć daty ze strefą czasową i daty bez strefy
+KeyError: ZoneInfo: nieznana strefa czasowa 'Mars/Olympus' (np. 'Europe/Warsaw', 'UTC')
+TypeError: tzinfo musi być timezone, ZoneInfo albo none, nie 'str'
+ValueError: timezone(): przesunięcie musi być mniejsze niż 24 godziny
+true true
+[exit 0]

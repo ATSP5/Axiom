@@ -1,0 +1,58 @@
+## Macierze zespolone: literał, operatory, indeksowanie, transpozycje, funkcje części.
+Z = mat[1 + 2i, 3; -1i, 4 - 1i];
+print(Z);
+print(Z.shape, type(Z));
+
+# operatory element po elemencie i macierzowe
+print(Z + 1);
+print(Z .* Z);
+print(Z * mat[1; 1i]);
+print(2i * eye(2));
+print(Z ./ 2);
+print(-Z);
+print(Z ^ 2 == Z * Z);
+
+# transpozycje: A' i A.H sprzężone (jak ' w MATLAB-ie), A.T bez sprzężenia
+print(Z');
+print(Z.T);
+print(Z.H == Z');
+
+# indeksowanie
+print(Z[0, 0], Z[1, 1], Z[0, 1]);
+print(Z[:, 0]);
+print(Z[1]);
+W = zeros(2, 2);
+W[0, 1] = 5i;
+print(W);
+W[0, 1] = 2;
+print(W, type(W[0, 1]));
+
+# funkcje części, abs, complex(A, B)
+print(real(Z));
+print(imag(Z));
+print(conj(Z));
+print(abs(mat[3 + 4i, -5]));
+print(angle(mat[1i, -1]));
+print(complex(mat[1, 2], mat[3, -4]));
+print(complex(mat[1, 2], 0));
+
+# redukcje: sum / mean / prod działają, wymagające porządku — błąd
+print(sum(mat[1i, 2, 3 - 1i]), Z.sum(axis = 0), Z.mean(axis = 1));
+print(mat[1i, 1i].prod());
+
+# części urojone znoszące się -> macierz rzeczywista
+print(mat[1 + 1i, 2] + mat[1 - 1i, 0]);
+
+# iteracja i lista
+for z in mat[1, 2i] { print(z); }
+print(Z.to_list());
+
+# błędy zamiast cichego gubienia części urojonej
+fun proba(f) {
+    try { f(); } except TypeError as e { print("TypeError:", str(e)); } except NotImplementedError as e { print("NotImplementedError:", str(e)); }
+}
+proba(() => print(Z < 1));
+proba(() => print(sin(Z)));
+proba(() => print(inv(Z)));
+proba(() => print(Z.max()));
+proba(() => print(Z / Z));

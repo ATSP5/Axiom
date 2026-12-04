@@ -1,0 +1,39 @@
+import os; import time; import secrets; import hmac; import struct as st; import toml; import xml; import pickle;
+print(os.path.split("a/b/c.txt"), os.path.normpath("a/./b/../c").replace("\\", "/"), os.path.isabs("x"), os.getpid() > 0, len(os.urandom(8)), os.stat("test_stdlib2.ax").st_size > 100);
+print(len(time.strftime("%Y-%m-%d")), time.localtime().tm_year >= 2024, time.time_ns() > 0);
+print(len(secrets.token_hex(8)), len(secrets.token_bytes()), secrets.randbelow(10) < 10, secrets.compare_digest("ab", "ab"), secrets.choice([7]) == 7, len(secrets.token_urlsafe(6)));
+print(hmac.hexdigest(b"key", b"The quick brown fox jumps over the lazy dog"));
+print(st.pack("<hIq", -2, 7, 1 << 40), st.unpack("<hIq", st.pack("<hIq", -2, 7, 1 << 40)), st.calcsize(">2sdf?"), st.unpack(">2sd?", st.pack(">2sd?", b"ab", 1.5, true)));
+t = toml.loads("""
+# komentarz
+tytul = "Przykład"
+[pakiet]
+nazwa = "demo"
+wersja = "1.2.3"
+tagi = ["a", "b",
+        "c"]
+liczba = 1_000
+ulamek = 2.5
+flaga = true
+punkt = { x = 1, y = 2 }
+[pakiet.zaleznosci]
+kolekcje = ">=1.0"
+[[autorzy]]
+imie = "Ewa"
+[[autorzy]]
+imie = "Jan"
+""");
+print(t);
+print(toml.dumps(t));
+print(toml.loads(toml.dumps(t)) == t);
+r = xml.fromstring("<?xml version='1.0'?><!-- k --><sklep nazwa=\"A &amp; B\"><towar id='1'>Chleb<cena>4.50</cena> ogon</towar><towar id='2'><![CDATA[<surowe>]]></towar><pusty/></sklep>");
+print(r, r.tag, r.attrib, len(r), r[0].text, r[0].get("id"), r.find("towar/cena").text, [e.get("id") for e in r.findall("towar")], r.findtext("brak", "?"), [e.tag for e in r.iter()], r.find(".//cena").text);
+n = xml.SubElement(r, "nowy", waga = "2 < 3"); n.text = "tekst & znak";
+print(xml.tostring(r)); print(xml.tostring(r, indent = 2));
+class Punkt { con(x, y) { this.x = x; this.y = y; } met __eq__(o) { return x == o.x and y == o.y; } }
+dane = [1, -2.5, "zażółć", none, true, (1, 2), {"k": [1, 2]}, set{1, 2}, b"\x00\xff", 2 ^ 100, 3 + 4i, mat[1, 2; 3, 4], Punkt(1, [2])];
+kopia = pickle.loads(pickle.dumps(dane));
+print(kopia[:11], kopia[11] == dane[11], kopia[12] == dane[12], kopia == dane);
+pickle.dump(dane, "_p.bin"); print(pickle.load("_p.bin")[2]); os.remove("_p.bin");
+try { toml.loads("a = "); } except ValueError as e { print(e); }
+try { xml.fromstring("<a><b></a>"); } except ValueError as e { print(e); }

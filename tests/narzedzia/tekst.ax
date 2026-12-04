@@ -1,0 +1,2 @@
+fun(str) odwroc(s: str) { return s[::-1]; }
+_prywatna = 1;

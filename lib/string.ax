@@ -1,0 +1,70 @@
+## Moduł `string` — stałe znakowe i proste szablony tekstu.
+
+const ascii_lowercase = "abcdefghijklmnopqrstuvwxyz";
+const ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const ascii_letters = ascii_lowercase + ascii_uppercase;
+const digits = "0123456789";
+const hexdigits = "0123456789abcdefABCDEF";
+const octdigits = "01234567";
+const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+const whitespace = " \t\n\r\x0b\x0c";
+const printable = digits + ascii_letters + punctuation + whitespace;
+const polskie_male = "aąbcćdeęfghijklłmnńoóprsśtuwyzźż";
+const polskie_wielkie = "AĄBCĆDEĘFGHIJKLŁMNŃOÓPRSŚTUWYZŹŻ";
+
+## Każde słowo wielką literą.
+fun(str) capwords(tekst: str, sep: str? = none) {
+    slowa = tekst.split() if sep is none else tekst.split(sep);
+    return (" " if sep is none else sep).join([s[:1].upper() + s[1:].lower() for s in slowa]);
+}
+
+## Szablon z polami `$nazwa` i `${nazwa}` (`$$` to znak dolara).
+class Template {
+    con(szablon: str) { this.template = szablon; }
+    met(str) _podstaw(wartosci: dict, bezpiecznie: bool) {
+        s = template;
+        wynik = "";
+        i = 0;
+        while i < len(s) {
+            z = s[i];
+            if z != "$" { wynik += z; i += 1; continue; }
+            if i + 1 < len(s) and s[i + 1] == "$" { wynik += "$"; i += 2; continue; }
+            nazwa = "";
+            koniec = i + 1;
+            if i + 1 < len(s) and s[i + 1] == "{" {
+                zamk = s.find("}", i);
+                if zamk < 0 { raise ValueError("Template: brak zamykającego '}'"); }
+                nazwa = s[i + 2:zamk];
+                koniec = zamk + 1;
+            } else {
+                while koniec < len(s) and (s[koniec].isalnum() or s[koniec] == "_") { koniec += 1; }
+                nazwa = s[i + 1:koniec];
+            }
+            if nazwa == "" { wynik += "$"; i += 1; continue; }
+            if nazwa in wartosci { wynik += str(wartosci[nazwa]); }
+            elif bezpiecznie { wynik += s[i:koniec]; }
+            else { raise KeyError(nazwa); }
+            i = koniec;
+        }
+        return wynik;
+    }
+    ## Podstawia wartości; brak którejś nazwy zgłasza KeyError.
+    met(str) substitute(mapowanie = none, **nazwane) {
+        w = dict(mapowanie) if mapowanie is not none else {:};
+        for k in nazwane { w[k] = nazwane[k]; }
+        return this._podstaw(w, false);
+    }
+    ## Podstawia wartości; nieznane pola zostają bez zmian.
+    met(str) safe_substitute(mapowanie = none, **nazwane) {
+        w = dict(mapowanie) if mapowanie is not none else {:};
+        for k in nazwane { w[k] = nazwane[k]; }
+        return this._podstaw(w, true);
+    }
+}
+
+test "string" {
+    assert(len(ascii_letters) == 52 and "7" in digits and capwords("ala MA kota") == "Ala Ma Kota");
+    t = Template("Cześć $imie, masz ${ile} zł i $$5");
+    assert(t.substitute(imie = "Ewa", ile = 10) == "Cześć Ewa, masz 10 zł i $5");
+    assert(t.safe_substitute({"imie": "Jan"}) == "Cześć Jan, masz ${ile} zł i $5");
+}

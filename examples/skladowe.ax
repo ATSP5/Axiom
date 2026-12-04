@@ -1,0 +1,49 @@
+## Klasy w stylu C#: modyfikatory dostępu, właściwości, pola statyczne i readonly,
+## przeciążanie metod oraz testy (uruchom: axiom test examples/skladowe.ax).
+
+class Konto {
+    private saldo: f64 = 0;
+    static liczba_kont: int = 0;
+    readonly numer: int;
+    prop wlasciciel: str { get; set; } = "?";
+    prop stan: f64 => saldo;
+
+    con(numer: int, wlasciciel: str) {
+        this.numer = numer;
+        this.wlasciciel = wlasciciel;
+        liczba_kont += 1;
+    }
+
+    ## Wpłata kwoty (przeciążenie: liczba albo tekst "kwota waluta").
+    met wplac(kwota: f64) {
+        if kwota <= 0 { raise ValueError("kwota musi być dodatnia"); }
+        saldo += kwota;
+    }
+    met wplac(opis: str) {
+        czesci = opis.split();
+        wplac(float(czesci[0]));
+    }
+
+    met(str) __str__() { return f"Konto {numer} ({wlasciciel}): {saldo:.2f} zł"; }
+}
+
+k = Konto(1, "Ewa");
+k.wplac(100);
+k.wplac("50.5 PLN");
+print(k, "| kont:", Konto.liczba_kont, "| stan:", k.stan);
+
+try { print(k.saldo); } except AttributeError as e { print("Nie wolno:", e); }
+try { k.numer = 2; } except AttributeError as e { print("Nie wolno:", e); }
+
+suma = (a, b) => a + b;
+print("Suma wszystkich stanów:", [Konto(2, "Jan"), k].select(x => x.stan).aggregate(0.0, suma));
+
+test "wpłata zwiększa stan" {
+    t = Konto(10, "Test");
+    t.wplac(5);
+    assert(t.stan == 5.0);
+}
+test "ujemna wpłata to błąd" {
+    t = Konto(11, "Test");
+    try { t.wplac(-1); assert(false, "brak wyjątku"); } except ValueError { }
+}

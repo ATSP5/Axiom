@@ -1,0 +1,51 @@
+import zlib; import gzip; import zipfile; import os; import http; import socket;
+
+# ---- kompresja
+dane = ("Ala ma kota, kot ma Ale. " * 200).encode();
+z = zlib.compress(dane);
+print(len(z) < len(dane) / 10, zlib.decompress(z) == dane, zlib.crc32(b"hello"), zlib.adler32(b"hello"));
+print(zlib.decompress(zlib.compress(b"")) == b"", zlib.decompress(zlib.compress(os.urandom(5000))) != b"");
+g = gzip.compress(dane);
+print(g[:2], gzip.decompress(g) == dane);
+with gzip.open("_t.gz", "wb") as f { f.write(dane); }
+with gzip.open("_t.gz", "rb") as f { print(f.read() == dane); }
+os.remove("_t.gz");
+with zipfile.ZipFile("_t.zip", "w", zipfile.ZIP_DEFLATED) as zf {
+    zf.writestr("a.txt", "pierwszy plik");
+    zf.writestr("katalog/b.bin", dane);
+}
+print(zipfile.is_zipfile("_t.zip"), zipfile.is_zipfile("test_siec_kompresja.ax"));
+with zipfile.ZipFile("_t.zip") as zf {
+    print(zf.namelist(), zf.read("a.txt"), zf.read("katalog/b.bin") == dane, [i.file_size for i in zf.infolist()]);
+    zf.extractall("_t_dir");
+}
+print(open("_t_dir/a.txt").read(), os.path.exists("_t_dir/katalog/b.bin"));
+import shutil; shutil.rmtree("_t_dir"); os.remove("_t.zip");
+try { zlib.decompress(b"smieci"); } except ValueError as e { print("ValueError"); } except Exception as e { print(type(e), e); }
+
+# ---- sieć: serwer HTTP i klient w jednym programie (planista zadań)
+print(http.quote("a b/ą"), http.unquote("a%20b"), http.urlencode({"x": 1, "y": "a b"}), http.parse_qs("a=1&b=2&a=3"));
+fun obsluga(req) {
+    if req.path == "/json" { return {"metoda": req.method, "q": req.query}; }
+    if req.path == "/echo" { return (201, {"X-Test": "tak"}, req.text.upper()); }
+    if req.path == "/blad" { raise ValueError("celowo"); }
+    return (404, "brak: " + req.path);
+}
+port = 18000 + os.getpid() % 1000;
+srv = spawn http.serve(port, obsluga, max_requests = 4);
+baza = f"http://127.0.0.1:{port}";
+r = http.get(baza + "/json?a=1&b=x");
+print(r.status, r.json());
+r = http.post(baza + "/echo", data = "treść");
+print(r.status, r.text, r.headers.get("X-Test") ?? r.headers.get("x-test"));
+print(http.get(baza + "/nic").status, http.get(baza + "/blad").status);
+print("obsłużono", await srv);
+
+# gniazda TCP: echo
+ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM);
+ls.bind(("127.0.0.1", 0)); ls.listen(1);
+p = ls.getsockname()[1];
+fun echo() { c, adr = ls.accept(); d = c.recv(100); c.sendall(d.upper() + b" " + b",".join([d.lower(), b"  x ".strip()])); c.close(); }
+t = spawn echo();
+k = socket.create_connection(("127.0.0.1", p));
+k.sendall(b"ping"); print(k.recv(100)); k.close(); await t; ls.close();

@@ -1,0 +1,16 @@
+# Przypisanie do pola w lambdzie / funkcji zagnieżdżonej w metodzie; ostrzeżenie o literówce.
+class Licznik {
+    n: int = 0;
+    met dodaj_lambda() { f = lambda (x) { n += x; }; f(5); }
+    met dodaj_krotka() { g = x => { n = n + x; }; g(2); }
+    met zagniezdzona() { fun wew() { n = 100; } wew(); }
+    met lokalna() { m = 3; n2 = m; return n2; }
+    met literowka() { nn = 7; }
+}
+l = Licznik();
+l.dodaj_lambda(); print(l.n);
+l.dodaj_krotka(); print(l.n);
+l.zagniezdzona(); print(l.n);
+print(l.lokalna(), l.n);
+class Konto { wartosc: int = 0; met ustaw() { wartsc = 5; } }
+k = Konto(); k.ustaw(); print(k.wartosc);

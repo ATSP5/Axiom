@@ -1,0 +1,2 @@
+test_blad_zakres.ax:2:11: błąd składni: operator zakresu '..' nie istnieje — użyj 'a to b' (włącznie z b) albo range(a, b) (bez b)
+[exit 1]

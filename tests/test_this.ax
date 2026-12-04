@@ -1,0 +1,58 @@
+# Niejawne this (jak w C#): pola i metody bez prefiksu this.
+class Konto {
+    saldo: f64 = 0;
+    wlasciciel: str;
+    historia: List<f64>;
+
+    con(wlasciciel: str) {
+        this.wlasciciel = wlasciciel;     # parametr przesłania pole -> this. potrzebne
+        historia = List<f64>();           # pole zadeklarowane -> przypisanie do pola
+    }
+    met wplac(kwota: f64) {
+        if kwota <= 0 { raise ValueError("kwota musi być dodatnia"); }
+        saldo += kwota;                   # pole
+        historia.append(kwota);
+        log("wpłata");                    # metoda bez this.
+    }
+    met log(co: str) { print(f"[{wlasciciel}] {co}: saldo={saldo}"); }
+    met(f64) suma() { return historia.sum(); }
+    met lokalna() {
+        tmp = 5;                          # nie jest polem -> zmienna lokalna
+        return tmp + saldo;
+    }
+    met dodawacz() { return lambda x => saldo + x; }    # lambda widzi pola przez this
+    met zagniezdzona() {
+        fun wew(k) { return k * saldo; }
+        return wew(2);
+    }
+    fun(str) bank() { return "AxBank"; }  # statyczna: brak this
+    met nazwa_banku() { return bank(); }  # wywołanie statycznej bez kwalifikacji
+}
+k = Konto("Ewa");
+k.wplac(100);
+k.wplac(50.5);
+print(k.saldo, k.suma(), k.historia, k.lokalna(), k.dodawacz()(1), k.zagniezdzona(), k.nazwa_banku());
+try { k.lokalna(); print(k.tmp); } except AttributeError as e { print("AttributeError:", e); }
+
+# globalna nazwa przesłonięta polem
+saldo = "globalne";
+class A {
+    saldo: i32 = 7;
+    met pokaz() { return saldo; }
+}
+print(A().pokaz(), saldo);
+
+# pole utworzone dynamicznie w konstruktorze też jest widoczne
+class B {
+    con() { this.licznik = 0; }
+    met inc() { licznik += 1; return licznik; }
+}
+b = B();
+b.inc(); b.inc();
+print("licznik", b.inc());
+
+# dziedziczenie: pola i metody bazowe bez this.
+class C(B) {
+    met podwojny() { inc(); return inc(); }
+}
+print("C", C().podwojny());

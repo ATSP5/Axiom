@@ -1,0 +1,28 @@
+# Macierze (sekcja 6): literał, indeksowanie od 0, *, .*, ./, .^, broadcasting, redukcje, algebra liniowa.
+A = mat[1, 2, 3; 4, 5, 6];
+print(A);
+print(A.shape, A.rows, A.cols, A.size, len(A), type(A));
+print(A[0, 1], A[1, -1], A[:, 1], A[0, :], A[0:2, 1:3], A[1]);
+print(A.T, A * A.T, A .* A, A ./ 2, A .^ 2, A + 10, A - mat[1, 1, 1]);
+print(A + mat[10; 20], 2 * A, -A, A @ A.T);
+print(A > 3, A[A > 3], (A > 1) & (A < 6));
+B = A.copy(); B[B > 3] = 0; B[0, 0] = 9; B[:, 2] = mat[7; 8]; print(B);
+print(A.sum(), A.sum(axis = 0), A.sum(axis = 1), A.mean(), A.max(), A.min(axis = 1), A.argmax(), A.cumsum());
+print(zeros(2, 3), ones(2), eye(3), linspace(0, 1, 5), diag(mat[1, 2]), diag(mat[1, 2; 3, 4]));
+M = mat[4, -2; 1, 1];
+print(det(M), inv(M), M * inv(M), M ^ 2, M ^ -1 == inv(M));
+x = solve(M, mat[2; 3]); print(x, M * x);
+print(rank(mat[1, 2; 2, 4]), trace(M), norm(mat[3, 4]), norm(eye(2)));
+(w, V) = eig(mat[2, 1; 1, 2]); print(w, V);
+p = polyfit(mat[0, 1, 2, 3], mat[1, 3, 5, 7], 1); print(p, polyval(p, 10));
+print(trapz(linspace(0, 1, 101), linspace(0, 1, 101) .^ 2), interp1(mat[0, 1, 2], mat[0, 10, 20], 1.5));
+print(sin(mat[0, 1]), sqrt(mat[4, 9]), abs(mat[-1, 2]), exp(mat[0]));
+print(hstack([mat[1; 2], mat[3; 4]]), vstack([mat[1, 2], mat[3, 4]]), mat[A; 7, 8, 9], A.reshape(3, 2), A.flatten(), A.to_list());
+for w in mat[1, 2, 3] { print(w); }
+for wiersz in mat[1, 2; 3, 4] { print(wiersz); }
+print(mat[1, 2] == mat[1, 2], mat[1, 2] == mat[1, 3], mat[1, 2; 3, 4] .* mat[10, 100]);
+try { mat[1, 2] * mat[3, 4]; } except ValueError as e { print("ValueError:", e); }
+try { mat[1, 2; 3]; } except ValueError as e { print("ValueError:", e); }
+try { inv(mat[1, 2; 2, 4]); } except ValueError as e { print("ValueError:", e); }
+X, Y = meshgrid(mat[1, 2, 3], mat[10, 20]); print(X, Y);
+print(2 .* 3, 7 ./ 2, 2 .^ 3);

@@ -1,0 +1,82 @@
+## Moduł `textwrap` — zawijanie i formatowanie akapitów tekstu.
+
+## Dzieli tekst na linie nie dłuższe niż `width` znaków (łamanie na spacjach).
+fun(list) wrap(tekst: str, width: int = 70, initial_indent: str = "", subsequent_indent: str = "", break_long_words: bool = true) {
+    linie = [];
+    biezaca = initial_indent;
+    pusta = true;
+    for slowo in tekst.split() {
+        wciecie = initial_indent if len(linie) == 0 else subsequent_indent;
+        while break_long_words and len(wciecie) + len(slowo) > width and pusta and width > len(wciecie) {
+            ile = width - len(wciecie);
+            linie.append(wciecie + slowo[:ile]);
+            slowo = slowo[ile:];
+            wciecie = subsequent_indent;
+            biezaca = wciecie;
+        }
+        if slowo == "" { continue; }
+        if pusta {
+            biezaca = wciecie + slowo;
+            pusta = false;
+        } elif len(biezaca) + 1 + len(slowo) <= width {
+            biezaca += " " + slowo;
+        } else {
+            linie.append(biezaca);
+            biezaca = subsequent_indent + slowo;
+            while break_long_words and len(biezaca) > width and width > len(subsequent_indent) {
+                linie.append(biezaca[:width]);
+                biezaca = subsequent_indent + biezaca[width:];
+            }
+        }
+    }
+    if not pusta { linie.append(biezaca); }
+    return linie;
+}
+
+## Jak `wrap`, ale zwraca jeden tekst z liniami połączonymi znakiem nowej linii.
+fun(str) fill(tekst: str, width: int = 70, initial_indent: str = "", subsequent_indent: str = "") {
+    return "\n".join(wrap(tekst, width, initial_indent, subsequent_indent));
+}
+
+## Usuwa wspólne wcięcie wszystkich niepustych linii.
+fun(str) dedent(tekst: str) {
+    linie = tekst.split("\n");
+    wspolne = none;
+    for l in linie {
+        if l.strip() == "" { continue; }
+        wciecie = l[:len(l) - len(l.lstrip())];
+        if wspolne is none { wspolne = wciecie; continue; }
+        n = 0;
+        while n < len(wspolne) and n < len(wciecie) and wspolne[n] == wciecie[n] { n += 1; }
+        wspolne = wspolne[:n];
+    }
+    if wspolne is none or wspolne == "" { return "\n".join(["" if l.strip() == "" else l for l in linie]); }
+    return "\n".join(["" if l.strip() == "" else l[len(wspolne):] for l in linie]);
+}
+
+## Dodaje `prefix` na początku każdej niepustej linii.
+fun(str) indent(tekst: str, prefix: str) {
+    return "\n".join([prefix + l if l.strip() != "" else l for l in tekst.split("\n")]);
+}
+
+## Skraca tekst do `width` znaków, kończąc go znacznikiem `placeholder`.
+fun(str) shorten(tekst: str, width: int, placeholder: str = " [...]") {
+    caly = " ".join(tekst.split());
+    if len(caly) <= width { return caly; }
+    wynik = "";
+    for slowo in caly.split(" ") {
+        kandydat = slowo if wynik == "" else wynik + " " + slowo;
+        if len(kandydat) + len(placeholder) > width { break; }
+        wynik = kandydat;
+    }
+    return wynik + placeholder if wynik != "" else placeholder.strip();
+}
+
+test "textwrap" {
+    t = "Ala ma kota, a kot ma Alę i bardzo długi ogon.";
+    assert(wrap(t, 20) == ["Ala ma kota, a kot", "ma Alę i bardzo", "długi ogon."]);
+    assert(fill("a b c d", 3) == "a b\nc d" and wrap("abcdefgh", 3) == ["abc", "def", "gh"]);
+    assert(dedent("    a\n      b\n\n    c") == "a\n  b\n\nc" and indent("a\n\nb", "> ") == "> a\n\n> b");
+    assert(shorten("Ala ma kota i psa", 12) == "Ala ma [...]" and shorten("krótki", 20) == "krótki");
+    assert(wrap("jeden dwa", 30, initial_indent = "* ", subsequent_indent = "  ") == ["* jeden dwa"]);
+}

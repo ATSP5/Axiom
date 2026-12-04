@@ -1,0 +1,77 @@
+import zadania;
+import time;
+
+async fun(int) pobierz(n: int, czas: f64) {
+    print("start", n);
+    await zadania.sleep(czas);
+    print("koniec", n);
+    return n * 10;
+}
+
+fun producent(ch, ile) {
+    for i in 1 to ile { ch.send(i); }
+    ch.close();
+}
+
+async fun main() {
+    t0 = time.perf_counter();
+    w = await gather([pobierz(1, 0.15), pobierz(2, 0.05), pobierz(3, 0.1)]);
+    print(w, "rownolegle:", time.perf_counter() - t0 < 0.4);
+
+    ch = Channel();
+    spawn producent(ch, 5);
+    suma = 0;
+    for x in ch { suma += x; }
+    print("suma z kanalu", suma);
+
+    buf = Channel(2);
+    t = spawn producent(buf, 4);
+    print("try", buf.try_recv(), len(buf), t.done());
+    print([x for x in buf], t.done());
+
+    licznik = Mutex(0);
+    fun pracuj(m, n) { for i in 1 to n { with m as c { v = c.value; zadania.yield_now(); c.value = v + 1; } } }
+    zs = [spawn pracuj(licznik, 50) for k in 1 to 4];
+    for z in zs { z.join(); }
+    print("mutex", licznik.value);
+
+    a = Atomic(0);
+    zs = [spawn a.add(5) for k in 1 to 3];
+    await gather(zs);
+    print(a, a.compare_exchange(15, 1), a.load());
+
+    fun zly() { raise ValueError("ups"); }
+    z = spawn zly();
+    try { await z; } except ValueError as e { print("zlapano", e); }
+
+    wolny = spawn pobierz(9, 5.0);
+    try { zadania.timeout(wolny, 0.05); } except TimeoutError as e { print("timeout:", e); }
+    try { await wolny; } except CancelledError as e { print("anulowane"); }
+
+    sem = Semaphore(2);
+    akt = Atomic(0); maks = Atomic(0);
+    fun ogr(s) { with s { akt.add(1); if akt.load() > maks.load() { maks.store(akt.load()); } zadania.sleep(0.01); akt.sub(1); } }
+    await gather([spawn ogr(sem) for k in 1 to 6]);
+    print("semafor max", maks.load());
+
+    i = zadania.wait_any([pobierz(4, 0.6), pobierz(5, 0.02)]);
+    print("pierwsze", i);
+    c2 = Channel();
+    try { c2.recv(timeout = 0.02); } except TimeoutError as e { print("TimeoutError:", e); }
+    bar = Barrier(3);
+    kolej = [];
+    fun przy_barierze(k) { kolej.append(f"przed{k}"); bar.wait(); kolej.append("po"); }
+    await gather([spawn przy_barierze(k) for k in 1 to 3]);
+    print(kolej);
+    ev = Event();
+    fun czekaj() { ev.wait(); return "obudzony"; }
+    cz = spawn czekaj();
+    print(cz.done(), cz);
+    ev.set();
+    print(await cz, zadania.pending());
+    async for x in [1, 2] { print("async for", x); }
+    spawn pobierz(7, 0.01);     # nieodebrane zadanie kończy się przed wyjściem z programu
+    fun zly2() { raise KeyError("brak"); }
+    spawn zly2();
+    return 0;
+}

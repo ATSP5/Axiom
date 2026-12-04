@@ -1,0 +1,289 @@
+## Moduł `argparse` — analiza argumentów wiersza poleceń.
+##
+## ```axiom
+## import argparse;
+## p = argparse.ArgumentParser(description = "Kopiuje pliki");
+## p.add_argument("zrodlo");
+## p.add_argument("-n", "--ile", type = int, default = 1, help = "liczba kopii");
+## p.add_argument("-v", "--verbose", action = "store_true");
+## args = p.parse_args();
+## print(args.zrodlo, args.ile, args.verbose);
+## ```
+import sys;
+
+## Wynik analizy: argumenty dostępne jako pola (`args.nazwa`).
+class Namespace {
+    con(**pola) { for k in pola { setattr(this, k, pola[k]); } }
+    met(bool) __contains__(nazwa) { return hasattr(this, nazwa); }
+    met(bool) __eq__(inny) { return isinstance(inny, Namespace) and vars(this) == vars(inny); }
+    met(str) __repr__() { return "Namespace(" + ", ".join([f"{k}={repr(v)}" for (k, v) in vars(this).items()]) + ")"; }
+}
+
+## Błąd w argumentach (zgłaszany zamiast kończenia programu, gdy `exit_on_error = false`).
+class ArgumentError(Exception) { }
+
+class _Argument {
+    con(nazwy, dest, typ, domyslna, pomoc, akcja, nargs, wybory, wymagany, metavar, const_) {
+        this.nazwy = nazwy; this.dest = dest; this.typ = typ; this.domyslna = domyslna; this.pomoc = pomoc;
+        this.akcja = akcja; this.nargs = nargs; this.wybory = wybory; this.wymagany = wymagany; this.metavar = metavar;
+        this.const_ = const_;
+        this.opcja = nazwy[0].startswith("-");
+    }
+    met(str) etykieta() {
+        m = metavar if metavar is not none else (dest.upper() if opcja else dest);
+        if akcja in ["store_true", "store_false", "count", "help", "version"] { return ""; }
+        if nargs == "?" { return f"[{m}]"; }
+        if nargs == "*" { return f"[{m} ...]"; }
+        if nargs == "+" { return f"{m} [{m} ...]"; }
+        if isinstance(nargs, int) { return " ".join([m for i in range(nargs)]); }
+        return m;
+    }
+}
+
+class ArgumentParser {
+    con(prog: str? = none, description: str? = none, epilog: str? = none, exit_on_error: bool = true, add_help: bool = true) {
+        this.prog = prog;
+        if prog is none {
+            this.prog = sys.argv[0].replace("\\", "/").split("/")[-1] if len(sys.argv) > 0 else "program";
+        }
+        this.description = description;
+        this.epilog = epilog;
+        this.exit_on_error = exit_on_error;
+        this._argumenty = [];
+        this._podpolecenia = none;
+        this._dest_polecenia = "command";
+        if add_help { this.add_argument("-h", "--help", action = "help", help = "pokazuje tę pomoc i kończy program"); }
+    }
+
+    ## Dodaje argument pozycyjny (`"plik"`) albo opcję (`"-n", "--ile"`).
+    met add_argument(*nazwy, type = none, default = none, help: str = "", action: str = "store", nargs = none, choices = none,
+                     required: bool = false, dest: str? = none, metavar: str? = none, version: str? = none, **inne) {
+        if len(nazwy) == 0 { raise ValueError("add_argument(): podaj nazwę argumentu"); }
+        # `const` jest słowem kluczowym Axiom, więc trafia tutaj przez **inne
+        for k in inne { if k != "const" { raise TypeError(f"add_argument(): nieznany argument '{k}'"); } }
+        stala = inne.get("const", none);
+        cel = dest;
+        if cel is none {
+            dlugie = [n for n in nazwy if n.startswith("--")];
+            cel = (dlugie[0] if dlugie else nazwy[0]).lstrip("-").replace("-", "_");
+        }
+        domyslna = default;
+        if action == "store_true" and default is none { domyslna = false; }
+        if action == "store_false" and default is none { domyslna = true; }
+        if action == "count" and default is none { domyslna = 0; }
+        a = _Argument(list(nazwy), cel, type, domyslna, help, action, nargs, choices, required, metavar, version if action == "version" else stala);
+        _argumenty.append(a);
+        return a;
+    }
+
+    ## Podpolecenia: `sub = p.add_subparsers(dest = "polecenie"); s = sub.add_parser("dodaj");`
+    met add_subparsers(dest: str = "command", help: str = "") {
+        this._podpolecenia = {:};
+        this._dest_polecenia = dest;
+        return this;
+    }
+    met add_parser(nazwa: str, description: str? = none, help: str = "") {
+        if _podpolecenia is none { raise ValueError("najpierw wywołaj add_subparsers()"); }
+        p = ArgumentParser(prog = f"{prog} {nazwa}", description = description if description is not none else help, exit_on_error = exit_on_error);
+        _podpolecenia[nazwa] = p;
+        return p;
+    }
+
+    met(str) format_usage() {
+        czesci = [prog];
+        for a in _argumenty {
+            if not a.opcja { continue; }
+            e = a.etykieta();
+            t = a.nazwy[0] + ("" if e == "" else " " + e);
+            czesci.append(t if a.wymagany else f"[{t}]");
+        }
+        for a in _argumenty { if not a.opcja { czesci.append(a.etykieta()); } }
+        if _podpolecenia is not none { czesci.append("{" + ",".join(list(_podpolecenia.keys())) + "} ..."); }
+        return "użycie: " + " ".join(czesci);
+    }
+    met(str) format_help() {
+        linie = [this.format_usage()];
+        if description is not none { linie.append(""); linie.append(description); }
+        pozycyjne = [a for a in _argumenty if not a.opcja];
+        opcje = [a for a in _argumenty if a.opcja];
+        fun wiersz(lewa: str, pomoc: str) {
+            if pomoc == "" { return "  " + lewa; }
+            if len(lewa) > 22 { return "  " + lewa + "\n" + " " * 26 + pomoc; }
+            return "  " + lewa.ljust(24) + pomoc;
+        }
+        if pozycyjne {
+            linie.append(""); linie.append("argumenty:");
+            for a in pozycyjne { linie.append(wiersz(a.metavar if a.metavar is not none else a.dest, a.pomoc)); }
+        }
+        if _podpolecenia is not none {
+            linie.append(""); linie.append("polecenia:");
+            for n in _podpolecenia { linie.append(wiersz(n, _podpolecenia[n].description if _podpolecenia[n].description is not none else "")); }
+        }
+        if opcje {
+            linie.append(""); linie.append("opcje:");
+            for a in opcje {
+                e = a.etykieta();
+                lewa = ", ".join([n + ("" if e == "" else " " + e) for n in a.nazwy]);
+                pomoc = a.pomoc;
+                if a.domyslna is not none and a.akcja == "store" and a.pomoc != "" { pomoc += f" (domyślnie: {a.domyslna})"; }
+                linie.append(wiersz(lewa, pomoc));
+            }
+        }
+        if epilog is not none { linie.append(""); linie.append(epilog); }
+        return "\n".join(linie) + "\n";
+    }
+    met print_help() { print(this.format_help(), end = ""); }
+    met print_usage() { print(this.format_usage()); }
+
+    ## Zgłasza błąd argumentów: wypisuje użycie i kończy program kodem 2.
+    met error(komunikat: str) {
+        if not exit_on_error { raise ArgumentError(komunikat); }
+        print(this.format_usage(), file = sys.stderr);
+        print(f"{prog}: błąd: {komunikat}", file = sys.stderr);
+        exit(2);
+    }
+
+    met _konwertuj(a, tekst) {
+        w = tekst;
+        if a.typ is not none {
+            try { w = a.typ(tekst); }
+            except Exception { this.error(f"argument {a.nazwy[0]}: nieprawidłowa wartość '{tekst}'"); }
+        }
+        if a.wybory is not none and w not in a.wybory {
+            this.error(f"argument {a.nazwy[0]}: nieprawidłowy wybór '{tekst}' (dozwolone: {', '.join([str(c) for c in a.wybory])})");
+        }
+        return w;
+    }
+
+    ## Analizuje argumenty (domyślnie `sys.argv[1:]`) i zwraca `Namespace`.
+    met parse_args(args = none) {
+        lista = list(sys.argv[1:]) if args is none else list(args);
+        wynik = Namespace();
+        widziane = set{};
+        for a in _argumenty { if a.akcja not in ["help", "version"] { setattr(wynik, a.dest, a.domyslna); } }
+        opcje = {:};
+        for a in _argumenty { if a.opcja { for n in a.nazwy { opcje[n] = a; } } }
+        pozycyjne = [a for a in _argumenty if not a.opcja];
+        wolne = [];
+        i = 0;
+        tylko_pozycyjne = false;
+        while i < len(lista) {
+            t = lista[i];
+            i += 1;
+            if tylko_pozycyjne or not t.startswith("-") or t == "-" or (len(t) > 1 and t[1].isdigit() and t not in opcje) {
+                if _podpolecenia is not none and len(wolne) >= len(pozycyjne) {
+                    if t not in _podpolecenia { this.error(f"nieznane polecenie '{t}' (dostępne: {', '.join(list(_podpolecenia.keys()))})"); }
+                    pod = _podpolecenia[t].parse_args(lista[i:]);
+                    for (k, v) in vars(pod).items() { setattr(wynik, k, v); }
+                    setattr(wynik, _dest_polecenia, t);
+                    i = len(lista);
+                    break;
+                }
+                wolne.append(t);
+                continue;
+            }
+            if t == "--" { tylko_pozycyjne = true; continue; }
+            wartosc_w_tokenie = none;
+            if t.startswith("--") and "=" in t {
+                k = t.find("=");
+                wartosc_w_tokenie = t[k + 1:];
+                t = t[:k];
+            } elif not t.startswith("--") and len(t) > 2 and t not in opcje {
+                # -abc = -a -b -c;  -n5 = -n 5
+                pierwsza = "-" + t[1];
+                if pierwsza in opcje and opcje[pierwsza].akcja in ["store", "append"] { wartosc_w_tokenie = t[2:]; t = pierwsza; }
+                else { lista = lista[:i] + ["-" + z for z in t[2:]] + lista[i:]; t = pierwsza; }
+            }
+            if t not in opcje { this.error(f"nieznana opcja {t}"); }
+            a = opcje[t];
+            widziane.add(a.dest);
+            if a.akcja == "help" { this.print_help(); exit(0); }
+            if a.akcja == "version" { print(a.const_); exit(0); }
+            if a.akcja == "store_true" { setattr(wynik, a.dest, true); continue; }
+            if a.akcja == "store_false" { setattr(wynik, a.dest, false); continue; }
+            if a.akcja == "store_const" { setattr(wynik, a.dest, a.const_); continue; }
+            if a.akcja == "count" { setattr(wynik, a.dest, getattr(wynik, a.dest) + 1); continue; }
+            wartosci = [];
+            if wartosc_w_tokenie is not none { wartosci.append(wartosc_w_tokenie); }
+            else {
+                ile_min = 1; ile_max = 1;
+                if a.nargs == "?" { ile_min = 0; }
+                elif a.nargs == "*" { ile_min = 0; ile_max = 1000000; }
+                elif a.nargs == "+" { ile_max = 1000000; }
+                elif isinstance(a.nargs, int) { ile_min = a.nargs; ile_max = a.nargs; }
+                while len(wartosci) < ile_max and i < len(lista) and (not lista[i].startswith("-") or lista[i] == "-" or (len(lista[i]) > 1 and lista[i][1].isdigit())) {
+                    wartosci.append(lista[i]);
+                    i += 1;
+                }
+                if len(wartosci) < ile_min { this.error(f"opcja {t} wymaga wartości"); }
+            }
+            przeksztalcone = [this._konwertuj(a, w) for w in wartosci];
+            pojedyncza = a.nargs is none or a.nargs == "?";
+            w = none;
+            if pojedyncza { w = przeksztalcone[0] if przeksztalcone else a.const_; } else { w = przeksztalcone; }
+            if a.akcja == "append" {
+                dotychczas = getattr(wynik, a.dest);
+                setattr(wynik, a.dest, ([] if dotychczas is none else list(dotychczas)) + [w]);
+            } else { setattr(wynik, a.dest, w); }
+        }
+        # argumenty pozycyjne
+        k = 0;
+        for nr in range(len(pozycyjne)) {
+            a = pozycyjne[nr];
+            zostaje_dla_reszty = 0;
+            for b in pozycyjne[nr + 1:] { zostaje_dla_reszty += b.nargs if isinstance(b.nargs, int) else (1 if b.nargs is none or b.nargs == "+" else 0); }
+            dostepne = len(wolne) - k - zostaje_dla_reszty;
+            if a.nargs is none {
+                if dostepne < 1 { this.error(f"brak wymaganego argumentu: {a.dest}"); }
+                setattr(wynik, a.dest, this._konwertuj(a, wolne[k])); k += 1;
+            } elif a.nargs == "?" {
+                if dostepne >= 1 { setattr(wynik, a.dest, this._konwertuj(a, wolne[k])); k += 1; }
+            } elif a.nargs == "*" or a.nargs == "+" {
+                if a.nargs == "+" and dostepne < 1 { this.error(f"brak wymaganego argumentu: {a.dest}"); }
+                ile = max(dostepne, 0);
+                setattr(wynik, a.dest, [this._konwertuj(a, w) for w in wolne[k:k + ile]]); k += ile;
+            } else {
+                if dostepne < a.nargs { this.error(f"argument {a.dest} wymaga {a.nargs} wartości"); }
+                setattr(wynik, a.dest, [this._konwertuj(a, w) for w in wolne[k:k + a.nargs]]); k += a.nargs;
+            }
+        }
+        if k < len(wolne) { this.error("nadmiarowe argumenty: " + " ".join(wolne[k:])); }
+        for a in _argumenty { if a.opcja and a.wymagany and a.dest not in widziane { this.error(f"opcja {a.nazwy[-1]} jest wymagana"); } }
+        if _podpolecenia is not none and not hasattr(wynik, _dest_polecenia) { setattr(wynik, _dest_polecenia, none); }
+        return wynik;
+    }
+}
+
+test "argparse: opcje i argumenty" {
+    p = ArgumentParser(prog = "kopiuj", description = "Kopiuje pliki", exit_on_error = false);
+    p.add_argument("zrodlo");
+    p.add_argument("cele", nargs = "*");
+    p.add_argument("-n", "--ile", type = int, default = 1, help = "liczba kopii");
+    p.add_argument("-v", "--verbose", action = "count");
+    p.add_argument("--tryb", choices = ["szybki", "dokladny"], default = "szybki");
+    p.add_argument("-t", "--tag", action = "append");
+    p.add_argument("--suchy-bieg", action = "store_true");
+    a = p.parse_args(["a.txt", "b", "c", "-n", "3", "-vv", "--tryb=dokladny", "-t", "x", "--tag", "y", "--suchy-bieg"]);
+    assert(a.zrodlo == "a.txt" and a.cele == ["b", "c"] and a.ile == 3 and a.verbose == 2 and a.tryb == "dokladny");
+    assert(a.tag == ["x", "y"] and a.suchy_bieg and "ile" in a);
+    b = p.parse_args(["plik", "-n5"]);
+    assert(b.ile == 5 and b.cele == [] and b.verbose == 0 and b.tag is none and not b.suchy_bieg);
+    for zle in [["--nieznana", "x"], [], ["x", "-n", "abc"], ["x", "--tryb", "inny"]] {
+        blad = false;
+        try { p.parse_args(zle); } except ArgumentError { blad = true; }
+        assert(blad, f"oczekiwano błędu dla {zle}");
+    }
+    assert("użycie: kopiuj" in p.format_help() and "liczba kopii (domyślnie: 1)" in p.format_help());
+}
+test "argparse: podpolecenia" {
+    p = ArgumentParser(prog = "narzedzie", exit_on_error = false);
+    p.add_argument("--glosno", action = "store_true");
+    sub = p.add_subparsers(dest = "polecenie");
+    d = sub.add_parser("dodaj", help = "dodaje element");
+    d.add_argument("nazwa");
+    d.add_argument("--ile", type = int, default = 1);
+    sub.add_parser("lista");
+    a = p.parse_args(["--glosno", "dodaj", "x", "--ile", "4"]);
+    assert(a.polecenie == "dodaj" and a.nazwa == "x" and a.ile == 4 and a.glosno);
+    assert(p.parse_args(["lista"]).polecenie == "lista" and p.parse_args([]).polecenie is none);
+}

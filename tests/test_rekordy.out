@@ -1,0 +1,10 @@
+Punkt(x=1.0, y=2.0) Punkt(x=1.0, y=5.0) true false Punkt(x=3.0, y=0.0)
+AttributeError pole 'x' jest tylko do odczytu (readonly) — można je ustawić tylko w konstruktorze
+Ewa (30) Ewa (31) 30
+Para<str, int>(klucz='a', wartosc=1) <class 'Para<str, int>'>
+'with': typ 'Punkt' nie ma pola 'z'
+{'a': 1, 'b': 3, 'c': 4} {'a': 1, 'b': 2}
+1 2
+[Punkt(x=0.0, y=0.0), Punkt(x=1.0, y=1.0), Punkt(x=2.0, y=2.0)]
+match 2.0
+[exit 0]

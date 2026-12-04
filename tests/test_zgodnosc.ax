@@ -1,0 +1,17 @@
+import sys; import copy;
+print("%d szt. po %.2f zł (%s) %5s|%-5s|%05d %x %%" % (3, 2.5, "ok", "ab", "cd", 42, 255), "%(a)s=%(b)d" % {"a": "x", "b": 7}, "%s" % 5);
+it = iter([1, 2, 3]); print(next(it), next(it), next(it), next(it, "koniec"));
+fun gen() { yield 1; yield 2; }
+g = gen(); print(next(g), next(iter(g)), next(g, none));
+x = [1, 2, 3, 4, 5]; del x[0]; del x[1:3]; print(x);
+d = {"a": 1, "b": 2}; del d["a"]; print(d);
+class O { con() { this.p = 1; this.q = 2; } }
+o = O(); del o.p; print(vars(o), dir(o), hasattr(o, "p"));
+a = [[1, 2], {"k": [3]}]; b = copy.deepcopy(a); c = copy.copy(a); b[0].append(9); c[1]["k"].append(4); print(a, b);
+sys.stdout.write("przez stdout\n"); print("na stderr", file = sys.stderr); print("do obiektu", file = sys.stdout);
+print(eval("x * 2 + 1", {"x": 5}), exec("y = 3; z = y * y;")["z"]);
+print(mean([1, 2, 3, 4]), median([3, 1, 2]), std([1, 2, 3, 4]), cumsum([1, 2, 3]), sort([3, 1, 2]), prod([1, 2, 3, 4]));
+print(mod(-7, 3), rem(-7, 3), fix(-2.7), sign(-3), length(mat[1, 2, 3; 4, 5, 6]), isempty([]), isnan(mat[1, nan]), pi);
+disp(mat[1, 2]); fprintf("%d + %d = %d\n", 1, 2, 3); print(sprintf("%.3f", pi), num2str(3.14159, 4), str2num("42"), strcat("a", 1, "b"), upper("abc"), clamp(15, 0, 10));
+tic(); print(toc() >= 0);
+try { error("kod %d", 7); } except RuntimeError as ex { print("blad:", ex); }

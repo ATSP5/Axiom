@@ -1,0 +1,33 @@
+# Generyki: enum generyczny, fun statyczne, nazwy typów, wnioskowanie z konstruktora, ograniczenia.
+enum Wynik<T, E> { Ok(T), Blad(E) }
+try { Wynik<f64, str>.Ok("tekst"); } except TypeError as e { print("TypeError:", e); }
+w = Wynik<f64, str>.Ok(2);
+print(w, isinstance(w, Wynik), Wynik.Ok("dowolne"));
+match w { case Wynik.Ok(v) => print("ok", v), case Wynik.Blad(e) => print("błąd", e) }
+
+class Box<T> {
+    v: T;
+    con(x: T) { v = x; }
+    fun utworz(x: T) { return Box<T>(x); }
+}
+try { Box<int>.utworz("x"); } except TypeError as e { print("TypeError:", e); }
+print(type(Box<int>.utworz(3)).__name__);
+
+struct Para<K, V> { k: K; v: V; }
+print(type(Para<str, f64>("a", 1)).__name__, type(Para("a", 1.5)).__name__);
+print(type(List<int>()), type(Dict<str, f64>()), type(Set<str>()), type([1]));
+b = Box(5);
+print(type(b).__name__, type(Box("s")).__name__, type(Box(none)).__name__);
+try { b.v = "x"; } except TypeError as e { print("TypeError:", e); }
+
+interface Porownywalny { met(int) porownaj(inny); }
+interface Drukowalny { met(str) drukuj(); }
+class Liczba { v: int; met porownaj(o) { return v - o.v; } met drukuj() { return f"L{v}"; } }
+class Tylko { v: int; met porownaj(o) { return 0; } }
+fun maks<T: Porownywalny + Drukowalny>(a: T, b: T) { return (a if a.porownaj(b) > 0 else b).drukuj(); }
+fun pierwszy<T>(a: T, b: T) where T: Porownywalny, T: Drukowalny { return a.drukuj(); }
+print(maks(Liczba(3), Liczba(7)), pierwszy(Liczba(1), Liczba(2)));
+try { maks(Tylko(1), Tylko(2)); } except TypeError as e { print("TypeError:", e); }
+class Pudlo<T> where T: Drukowalny { x: T; }
+print(Pudlo<Liczba>(Liczba(9)).x.drukuj());
+try { Pudlo<Tylko>; } except TypeError as e { print("TypeError:", e); }

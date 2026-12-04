@@ -1,0 +1,339 @@
+## Moduł `websocket` — klient i serwer WebSocket (RFC 6455) na gniazdach TCP: adresy `ws://` (bez TLS).
+##
+## ```axiom
+## import websocket;
+## fun echo(ws) { for wiadomosc in ws { ws.send(wiadomosc); } }     # tekst -> str, dane binarne -> bytes
+## serwer = spawn websocket.serve(8765, echo, max_connections = 1);
+## with websocket.connect("ws://127.0.0.1:8765/czat") as ws {
+##     ws.send("cześć");
+##     print(ws.recv());                                              # cześć
+## }
+## await serwer;
+## ```
+##
+## Ramki dzielone na części są składane, ping dostaje automatycznie pong, a `recv()` po zamknięciu
+## połączenia przez drugą stronę zwraca `none` (kod i powód: `close_code`, `close_reason`).
+## Operacje na gniazdach współpracują z planistą zadań: serwer i klient działają w jednym programie.
+import socket;
+import hashlib;
+import base64;
+import secrets;
+import struct as st;
+
+const _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_MESSAGE = 67108864;   # 64 MiB — większa wiadomość: WebSocketError
+
+## Błąd protokołu WebSocket (np. odrzucone uzgadnianie połączenia).
+class WebSocketError(OSError) { }
+## Połączenie zerwane bez ramki zamknięcia.
+class ConnectionClosed(WebSocketError) { }
+
+fun(str) _accept_key(klucz: str) {
+    return base64.b64encode(hashlib.sha1((klucz + _GUID).encode("utf-8")).digest()).decode("ascii");
+}
+
+## Jedno połączenie WebSocket (zwraca je `connect`, a serwer przekazuje do funkcji obsługi).
+class WebSocket {
+    con(sock, klient: bool) {
+        this.sock = sock;
+        this.klient = klient;      # klient maskuje wysyłane ramki (wymóg RFC 6455)
+        this._buf = b"";
+        this.closed = false;
+        this.close_code = none;
+        this.close_reason = "";
+        this.path = "/";
+        this.headers = {:};
+        this.remote = none;
+    }
+
+    # dokładnie n bajtów z gniazda (z bufora odczytu)
+    met _czytaj(n: int) {
+        while len(this._buf) < n {
+            d = this.sock.recv(65536);
+            if len(d) == 0 { raise ConnectionClosed("połączenie przerwane bez ramki zamknięcia"); }
+            this._buf = this._buf + d;
+        }
+        wynik = this._buf[:n];
+        this._buf = this._buf[n:];
+        return wynik;
+    }
+    # tekst do pustej linii (nagłówki HTTP przy uzgadnianiu)
+    met(str) _czytaj_naglowki() {
+        while this._buf.find(b"\r\n\r\n") < 0 {
+            if len(this._buf) > 65536 { raise WebSocketError("za długie nagłówki uzgadniania"); }
+            d = this.sock.recv(4096);
+            if len(d) == 0 { raise ConnectionClosed("połączenie przerwane podczas uzgadniania"); }
+            this._buf = this._buf + d;
+        }
+        p = this._buf.find(b"\r\n\r\n");
+        tekst = this._buf[:p].decode("latin-1");
+        this._buf = this._buf[p + 4:];
+        return tekst;
+    }
+
+    met _wyslij_ramke(opcode: int, dane, fin: bool = true) {
+        n = len(dane);
+        maska = 128 if this.klient else 0;
+        naglowek = bytes([(128 if fin else 0) + opcode]);
+        if n < 126 { naglowek = naglowek + bytes([maska + n]); }
+        elif n < 65536 { naglowek = naglowek + bytes([maska + 126]) + st.pack(">H", n); }
+        else { naglowek = naglowek + bytes([maska + 127]) + st.pack(">Q", n); }
+        if this.klient {
+            klucz = secrets.token_bytes(4);
+            naglowek = naglowek + klucz;
+            dane = dane.xor(klucz);
+        }
+        this.sock.sendall(naglowek + dane);
+    }
+    # (fin, opcode, dane)
+    met _czytaj_ramke() {
+        b = this._czytaj(2);
+        fin = b[0] >= 128;
+        opcode = b[0] % 16;
+        maskowana = b[1] >= 128;
+        n = b[1] % 128;
+        if n == 126 { n = st.unpack(">H", this._czytaj(2))[0]; }
+        elif n == 127 { n = st.unpack(">Q", this._czytaj(8))[0]; }
+        if n > MAX_MESSAGE { raise WebSocketError(f"ramka za duża ({n} B, limit {MAX_MESSAGE} B)"); }
+        klucz = this._czytaj(4) if maskowana else b"";
+        dane = this._czytaj(n);
+        if maskowana and n > 0 { dane = dane.xor(klucz); }
+        return (fin, opcode, dane);
+    }
+
+    ## Wysyła tekst (str) albo dane binarne (bytes).
+    met send(wiadomosc) {
+        if this.closed { raise WebSocketError("send(): połączenie jest zamknięte"); }
+        if isinstance(wiadomosc, str) { this._wyslij_ramke(1, wiadomosc.encode("utf-8")); }
+        elif isinstance(wiadomosc, bytes) { this._wyslij_ramke(2, wiadomosc); }
+        else { raise TypeError(f"send(): oczekiwano str albo bytes, nie '{type(wiadomosc)}'"); }
+    }
+
+    ## Następna wiadomość: str (tekst), bytes (binarna) albo none, gdy druga strona zamknęła połączenie.
+    met recv() {
+        if this.closed { return none; }
+        czesci = [];
+        typ = none;
+        rozmiar = 0;
+        while true {
+            (fin, opcode, dane) = this._czytaj_ramke();
+            if opcode == 8 {   # zamknięcie: odsyłamy ramkę zamknięcia i kończymy
+                this.close_code = st.unpack(">H", dane[:2])[0] if len(dane) >= 2 else 1005;
+                this.close_reason = dane[2:].decode("utf-8") if len(dane) > 2 else "";
+                try { this._wyslij_ramke(8, dane[:2]); } except OSError { }
+                this._zakoncz();
+                return none;
+            }
+            if opcode == 9 { this._wyslij_ramke(10, dane); continue; }   # ping -> pong
+            if opcode == 10 { continue; }                                # pong
+            if opcode == 0 {
+                if typ is none { raise WebSocketError("ramka kontynuacji bez początku wiadomości"); }
+            } elif opcode == 1 or opcode == 2 {
+                if typ is not none { raise WebSocketError("nowa wiadomość przed końcem poprzedniej"); }
+                typ = opcode;
+            } else { raise WebSocketError(f"nieznany kod ramki {opcode}"); }
+            rozmiar += len(dane);
+            if rozmiar > MAX_MESSAGE { raise WebSocketError(f"wiadomość za duża (limit {MAX_MESSAGE} B)"); }
+            czesci.append(dane);
+            if fin { break; }
+        }
+        cale = b"".join(czesci);
+        return cale.decode("utf-8") if typ == 1 else cale;
+    }
+
+    ## Wysyła ping (odpowiedź pong obsługuje recv()).
+    met ping(dane = b"") { this._wyslij_ramke(9, dane.encode("utf-8") if isinstance(dane, str) else dane); }
+
+    ## Zamyka połączenie (ramka zamknięcia z kodem i powodem, potem gniazdo).
+    met close(code: int = 1000, reason: str = "") {
+        if this.closed { return; }
+        try {
+            this._wyslij_ramke(8, st.pack(">H", code) + reason.encode("utf-8"));
+            this.close_code = code;
+            this.close_reason = reason;
+            # czekamy krótko na odpowiedź drugiej strony
+            this.sock.settimeout(2);
+            while true {
+                (fin, opcode, dane) = this._czytaj_ramke();
+                if opcode == 8 { break; }
+            }
+        } except OSError { }
+        this._zakoncz();
+    }
+    met _zakoncz() {
+        this.closed = true;
+        try { this.sock.close(); } except OSError { }
+    }
+
+    ## for wiadomosc in ws { ... } — do zamknięcia połączenia.
+    ## (__next__ zamiast generatora: oczekiwanie na gniazdo wewnątrz generatora w zadaniu blokowałoby planistę)
+    met __next__() {
+        m = this.recv();
+        if m is none { raise StopIteration(); }
+        return m;
+    }
+    met __enter__() { return this; }
+    met __exit__(typ, wartosc, slad) { this.close(); return false; }
+    met(str) __repr__() {
+        stan = "zamknięte" if this.closed else "otwarte";
+        return f"<WebSocket {this.path} {stan}>";
+    }
+}
+
+# ws://host:port/sciezka -> (host, port, ścieżka)
+fun _adres(url: str) {
+    if url.startswith("wss://") { raise NotImplementedError("wss:// (TLS) nie jest jeszcze obsługiwane — użyj ws://"); }
+    if not url.startswith("ws://") { raise ValueError(f"adres WebSocket musi zaczynać się od ws://, nie '{url}'"); }
+    reszta = url[5:];
+    p = reszta.find("/");
+    host_port = reszta if p < 0 else reszta[:p];
+    sciezka = "/" if p < 0 else reszta[p:];
+    host = host_port;
+    port = 80;
+    d = host_port.rfind(":");
+    if d >= 0 {
+        host = host_port[:d];
+        port = int(host_port[d + 1:]);
+    }
+    if host == "" { raise ValueError(f"brak hosta w adresie '{url}'"); }
+    return (host, port, sciezka);
+}
+
+## Łączy się z serwerem WebSocket: connect("ws://host:port/sciezka", timeout, headers).
+fun connect(url: str, timeout = 10, headers = none) {
+    (host, port, sciezka) = _adres(url);
+    sock = socket.create_connection((host, port), timeout);
+    ws = WebSocket(sock, true);
+    try {
+        klucz = base64.b64encode(secrets.token_bytes(16)).decode("ascii");
+        zadanie = f"GET {sciezka} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                  f"Sec-WebSocket-Key: {klucz}\r\nSec-WebSocket-Version: 13\r\n";
+        if headers is not none { for (k, v) in headers.items() { zadanie += f"{k}: {v}\r\n"; } }
+        sock.sendall((zadanie + "\r\n").encode("utf-8"));
+        linie = ws._czytaj_naglowki().split("\r\n");
+        if len(linie[0].split(" ")) < 2 or linie[0].split(" ")[1] != "101" {
+            raise WebSocketError(f"serwer odrzucił połączenie: {linie[0]}");
+        }
+        naglowki = _naglowki(linie[1:]);
+        if naglowki.get("sec-websocket-accept", "") != _accept_key(klucz) { raise WebSocketError("niepoprawny Sec-WebSocket-Accept w odpowiedzi serwera"); }
+        ws.headers = naglowki;
+    } except Exception as e {
+        try { sock.close(); } except OSError { }
+        raise e;
+    }
+    sock.settimeout(none);
+    ws.path = sciezka;
+    ws.remote = (host, port);
+    return ws;
+}
+
+fun _naglowki(linie) {
+    wynik = {:};
+    for l in linie {
+        (k, sep, v) = l.partition(":");
+        if sep != "" { wynik[k.strip().lower()] = v.strip(); }
+    }
+    return wynik;
+}
+
+fun _obsluz(sock, adres, obsluga) {
+    ws = WebSocket(sock, false);
+    ws.remote = adres;
+    try {
+        linie = ws._czytaj_naglowki().split("\r\n");
+        czesci = linie[0].split(" ");
+        naglowki = _naglowki(linie[1:]);
+        klucz = naglowki.get("sec-websocket-key", "");
+        if len(czesci) < 3 or czesci[0] != "GET" or naglowki.get("upgrade", "").lower() != "websocket" or klucz == "" {
+            sock.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 27\r\n\r\nOczekiwano WebSocket (101)\n");
+            sock.close();
+            return;
+        }
+        sock.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                      f"Sec-WebSocket-Accept: {_accept_key(klucz)}\r\n\r\n").encode("utf-8"));
+        ws.path = czesci[1];
+        ws.headers = naglowki;
+    } except OSError {
+        try { sock.close(); } except OSError { }
+        return;
+    }
+    try { obsluga(ws); }
+    except ConnectionClosed { }
+    finally { if not ws.closed { ws.close(); } }
+}
+
+## Serwer WebSocket: serve(port, obsluga, host, max_connections). Każde połączenie obsługuje osobne
+## zadanie wywołujące obsluga(ws); ws.path i ws.headers opisują żądanie. Zwraca liczbę połączeń
+## (po max_connections serwer czeka na zakończenie obsługi i kończy pracę).
+fun serve(port: int, obsluga, host: str = "127.0.0.1", max_connections = none) {
+    s = socket.socket();
+    s.bind((host, port));
+    s.listen(16);
+    zadania = [];
+    licznik = 0;
+    try {
+        while max_connections is none or licznik < max_connections {
+            (sock, adres) = s.accept();
+            licznik += 1;
+            zadania.append(spawn _obsluz(sock, adres, obsluga));
+        }
+        for z in zadania { await z; }
+    } finally { s.close(); }
+    return licznik;
+}
+
+test "uzgadnianie: klucz z RFC 6455" {
+    assert(_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    assert(_adres("ws://host:9001/a/b?x=1") == ("host", 9001, "/a/b?x=1"));
+    assert(_adres("ws://localhost") == ("localhost", 80, "/"));
+}
+
+test "echo: tekst, dane binarne (długie ramki), ping, zamknięcie" {
+    fun echo(ws) {
+        assert(ws.path == "/echo");
+        for m in ws { ws.send(m); }
+    }
+    serwer = spawn serve(18765, echo, max_connections = 1);
+    with connect("ws://127.0.0.1:18765/echo") as ws {
+        ws.send("zażółć gęślą jaźń");
+        assert(ws.recv() == "zażółć gęślą jaźń");
+        duze = bytes(range(256)) * 300;          # 76800 B: długość 64-bitowa
+        ws.send(duze);
+        assert(ws.recv() == duze);
+        sredni = b"x" * 1000;                    # długość 16-bitowa
+        ws.send(sredni);
+        assert(ws.recv() == sredni);
+        ws.ping(b"p");
+        ws.send("po pingu");
+        assert(ws.recv() == "po pingu");
+        # wiadomość w trzech częściach (ramki kontynuacji)
+        ws._wyslij_ramke(1, b"ab", fin = false);
+        ws._wyslij_ramke(0, b"cd", fin = false);
+        ws._wyslij_ramke(0, b"ef");
+        assert(ws.recv() == "abcdef");
+    }
+    assert(await serwer == 1);
+}
+
+test "serwer zamyka: recv() zwraca none, kod zamknięcia" {
+    fun jedno(ws) { ws.send("pa"); ws.close(4000, "koniec"); }
+    serwer = spawn serve(18766, jedno, max_connections = 1);
+    ws = connect("ws://127.0.0.1:18766/");
+    assert(ws.recv() == "pa");
+    assert(ws.recv() is none);
+    assert(ws.close_code == 4000 and ws.close_reason == "koniec" and ws.closed);
+    await serwer;
+}
+
+test "błędy: zwykłe HTTP, wss://, zły adres" {
+    fun nic(ws) { }
+    serwer = spawn serve(18767, nic, max_connections = 1);
+    s = socket.create_connection(("127.0.0.1", 18767), 5);
+    s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    odp = s.recv(4096);
+    s.close();
+    assert(odp.startswith(b"HTTP/1.1 400"));
+    await serwer;
+    try { connect("wss://example.com/"); assert(false); } except NotImplementedError { }
+    try { connect("http://example.com/"); assert(false); } except ValueError { }
+}

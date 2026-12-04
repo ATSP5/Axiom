@@ -1,0 +1,21 @@
+# FFI: funkcje z bibliotek natywnych (biblioteka C, kernel32).
+extern "C" from "c" {
+    fun(f64) sqrt(x: f64);
+    fun(f64) pow(x: f64, y: f64);
+    fun(f64) ldexp(x: f64, e: i32);        # argumenty mieszane: f64 + int
+    fun(i32) atoi(s: cstr);
+    fun(usize) strlen(s: cstr);
+    fun(i32) abs(x: i32);
+    fun(ptr) memset(p: ptr, c: i32, n: usize);
+}
+print(sqrt(2), pow(2, 10), ldexp(1.5, 4), atoi("1234"), strlen("zażółć"), abs(-7));
+import ffi;
+p = ffi.alloc(8);
+memset(p, 65, 4);
+print(ffi.read(p, 5), ffi.string(p));
+ffi.write(p, b"Ax\x00");
+print(ffi.string(p));
+ffi.free(p);
+import c "math.h" as cm;
+print(cm.hypot(3, 4), cm.floor(2.7), cm.toupper(97));
+try { extern "C" from "nie_ma_takiej_biblioteki" { fun f(); } f(); } except OSError as e { print("OSError:", e); }

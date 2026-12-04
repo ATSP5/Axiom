@@ -1,0 +1,35 @@
+{'imię': 'Ewa', 'wiek': 30, 'tagi': ['a', 'b'], 'ok': true, 'x': none, 'f': 150.0} Ewa <class 'float'>
+{"imię": "Ewa", "wiek": 30, "tagi": ["a", "b"], "ok": true, "x": null, "f": 150.0} [1, "\u0105", null, false]
+{
+  "a": [
+    1,
+    2
+  ],
+  "b": 1
+}
+{"p": {"x": 1, "y": 2}}
+ValueError: JSON: nieoczekiwany znak '}' (pozycja 6)
+123-456 123 ('123', '456') (5, 12) 9 456
+['1', '22', '333'] [('a', '1'), ('b', '2')]
+poczta at jan dom at ewa a2b4
+['a', 'b', 'c'] none true
+2026 {'rok': '2026', 'mies': '11'} 11/2026 a\.b\*c
+['a', 'c'] true
+2026-11-16 14:05:30 datetime(2026, 11, 16, 14, 5, 30) 2026-11-16T14:05:30 0 Monday 16 November 2026, 14:05 poniedziałek, 16 listopada 2026
+2026-12-07 02:05:30 20 days, 12:00:00 1771200.0 true 2024-02-29 365 days, 0:00:00
+2026-03-01 08:30:00 czw 2026-11-16 10:00:00
+1 day, 12:00:00 3:00:00 4.0 datetime
+b'QXhpb20h' b'Axiom!' b'xIU='
+900150983cd24fb0d6963f7d28e17f72 a9993e364706816aba3e25717850c26c9cd0d89d
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+true
+5 4.5 4 2.0 1.2909944487358056
+[2.25, 4.5, 6.75] 0.9933992677987828 (slope=2.0, intercept=0.0)
+[['imie', 'wiek'], ['Ewa', '30'], ['Kowalski, Jan', '4"5']] [{'imie': 'Ewa', 'wiek': '30'}, {'imie': 'Kowalski, Jan', 'wiek': '4"5'}]
+'a,"b,c"\r\n1,"x""y"\r\n'
+[(1, 'a'), (1, 'b'), (2, 'a'), (2, 'b')] [(1, 2), (1, 3), (2, 3)] 24
+[1, 3, 6, 10] [1, 2, 3] [('a', 'b'), ('b', 'c')] [('a', ['a', 'a']), ('b', ['b', 'b', 'b']), ('c', ['c'])]
+120 10
+23416728348467685
+a/b.txt ('x/y.tar', '.gz') y.ax true
+[exit 0]

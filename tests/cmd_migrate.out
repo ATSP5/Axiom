@@ -1,0 +1,29 @@
+# Przekonwertowano z narzedzia/przyklad.py przez axiom migrate
+
+## Przykład do konwersji.
+import math;
+
+class Punkt {
+    con(x, y=0) {
+        this.x = x;
+        this.y = y;
+    }
+
+    met(float) dlugosc() {
+        return math.sqrt(this.x ** 2 + this.y ** 2);
+    }
+}
+
+fun opis(p) {
+    if p.dlugosc() > 1 { return "daleko"; }
+    elif p.x == 0 {
+        return none;
+    } else {
+        return f"blisko {p.x}";
+    }
+}
+
+maska = 6 xor 3;
+kw = lambda v => v * v;
+print(Punkt(3, 4).dlugosc(), opis(Punkt(0, 0.5)), maska, kw(3), {:}, true);
+[exit 0]

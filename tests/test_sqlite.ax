@@ -1,0 +1,56 @@
+## Moduł sqlite3: baza w pamięci, parametry, typy, transakcje, wyjątki.
+import sqlite3;
+db = sqlite3.connect(":memory:");
+print(db);
+db.execute("CREATE TABLE osoby (id INTEGER PRIMARY KEY, imie TEXT NOT NULL UNIQUE, wiek INTEGER, wzrost REAL, zdjecie BLOB)");
+c = db.execute("INSERT INTO osoby (imie, wiek, wzrost) VALUES (?, ?, ?)", ["Ala", 30, 1.65]);
+print(c.rowcount, c.lastrowid, db.in_transaction());
+c = db.executemany("INSERT INTO osoby (imie, wiek) VALUES (?, ?)", [("Olek", 25), ("Zośka", 41), ("Jan", none)]);
+print(c.rowcount);
+db.execute("UPDATE osoby SET zdjecie = :z WHERE imie = :i", {"z": b"\x00\xff", "i": "Ala"});
+db.commit();
+print(db.in_transaction());
+
+# zapytania: fetchone / fetchall / fetchmany / for / description
+c = db.execute("SELECT id, imie, wiek, wzrost, zdjecie FROM osoby ORDER BY id");
+print([d[0] for d in c.description]);
+print(c.fetchone());
+print(c.fetchmany(2));
+print(c.fetchall(), c.fetchone());
+for (imie, wiek) in db.execute("SELECT imie, wiek FROM osoby WHERE wiek > ? ORDER BY wiek", [26]) { print(imie, wiek); }
+print(db.execute("SELECT count(*), avg(wiek), sum(wzrost) FROM osoby").fetchone());
+print(db.execute("SELECT 'zażółć' || ' gęślą', length('zażółć'), 2 * 3.5, NULL").fetchone());
+
+# rollback i close bez commit wycofują zmiany
+db.execute("DELETE FROM osoby");
+db.rollback();
+print(db.execute("SELECT count(*) FROM osoby").fetchone()[0]);
+
+# with: commit przy powodzeniu, rollback przy wyjątku
+with db { db.execute("INSERT INTO osoby (imie) VALUES ('Ewa')"); }
+try {
+    with db {
+        db.execute("INSERT INTO osoby (imie) VALUES ('Piotr')");
+        db.execute("INSERT INTO osoby (imie) VALUES ('Ala')");   # UNIQUE
+    }
+} except sqlite3.IntegrityError as e { print("IntegrityError:", str(e)); }
+print(db.execute("SELECT imie FROM osoby WHERE imie IN ('Ewa', 'Piotr')").fetchall());
+
+# executescript
+db.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);");
+print(db.execute("SELECT sum(x) FROM t").fetchone());
+
+# błędy
+fun proba(f) {
+    try { f(); } except sqlite3.Error as e { print(type(e), str(e)); }
+}
+proba(() => db.execute("SELEC 1"));
+proba(() => db.execute("SELECT * FROM brak"));
+proba(() => db.execute("SELECT ?", [1, 2]));
+proba(() => db.execute("SELECT 1; SELECT 2"));
+proba(() => db.execute("SELECT :a", {"b": 1}));
+proba(() => db.execute("SELECT ?", [[1]]));
+db.close();
+print(db);
+proba(() => db.execute("SELECT 1"));
+print(isinstance(sqlite3.OperationalError("x"), sqlite3.Error), sqlite3.sqlite_version > "3");

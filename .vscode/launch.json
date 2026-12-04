@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "axiom",
+            "request": "launch",
+            "name": "Axiom: debuguj bieżący plik",
+            "program": "${file}",
+            "stopOnEntry": false
+        }
+    ]
+}

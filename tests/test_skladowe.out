@@ -1,0 +1,14 @@
+50.0 Ewa 10 1 1 sekret 1 100.0
+500.0
+2 2
+AttributeError: 'saldo' jest prywatne (private) w klasie Konto
+AttributeError: 'tajne' jest prywatne (private) w klasie Konto
+AttributeError: 'historia' jest chronione (protected) w klasie Konto — dostępne tylko w niej i w klasach pochodnych
+AttributeError: pole 'numer' jest tylko do odczytu (readonly) — można je ustawić tylko w konstruktorze
+AttributeError: właściwość 'stan' jest tylko do odczytu (brak set)
+AttributeError: set właściwości 'id' jest prywatne (private)
+ValueError: limit < 0
+AttributeError: 'saldo' jest prywatne (private) w klasie Konto
+[] 4
+0
+[exit 0]

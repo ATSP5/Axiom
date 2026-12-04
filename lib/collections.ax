@@ -1,0 +1,203 @@
+## Moduł `collections` — kolekcje znane z Pythona: deque, Counter, defaultdict, OrderedDict, namedtuple.
+
+## Kolejka dwustronna: szybkie dodawanie i zdejmowanie z obu końców.
+class deque {
+    con(elementy = [], maxlen: int? = none) {
+        this._przod = [];            # elementy z lewej strony, w odwróconej kolejności
+        this._tyl = [];
+        this.maxlen = maxlen;
+        for x in elementy { this.append(x); }
+    }
+    met append(x) {
+        _tyl.append(x);
+        if maxlen is not none and len(this) > maxlen { this.popleft(); }
+    }
+    met appendleft(x) {
+        _przod.append(x);
+        if maxlen is not none and len(this) > maxlen { this.pop(); }
+    }
+    met pop() {
+        if _tyl { return _tyl.pop(); }
+        if not _przod { raise IndexError("pop() z pustej kolejki deque"); }
+        return _przod.pop(0);
+    }
+    met popleft() {
+        if _przod { return _przod.pop(); }
+        if not _tyl { raise IndexError("popleft() z pustej kolejki deque"); }
+        # przeniesienie połowy elementów: zamortyzowany koszt O(1)
+        ile = (len(_tyl) + 1) // 2;
+        this._przod = list(reversed(_tyl[:ile]));
+        this._tyl = _tyl[ile:];
+        return _przod.pop();
+    }
+    met extend(elementy) { for x in elementy { this.append(x); } }
+    met extendleft(elementy) { for x in elementy { this.appendleft(x); } }
+    met rotate(n: int = 1) {
+        dane = this.to_list();
+        if not dane { return; }
+        k = n % len(dane);
+        dane = dane[len(dane) - k:] + dane[:len(dane) - k];
+        this._przod = [];
+        this._tyl = dane;
+    }
+    met clear() { this._przod = []; this._tyl = []; }
+    met(list) to_list() { return list(reversed(_przod)) + _tyl; }
+    met(int) count(x) { return this.to_list().count(x); }
+    met(int) __len__() { return len(_przod) + len(_tyl); }
+    met(bool) __bool__() { return len(this) > 0; }
+    met __iter__() { return this.to_list(); }
+    met __getitem__(i: int) { return this.to_list()[i]; }
+    met(bool) __contains__(x) { return x in _przod or x in _tyl; }
+    met(bool) __eq__(inny) { return isinstance(inny, deque) and this.to_list() == inny.to_list(); }
+    met(str) __repr__() { return f"deque({this.to_list()})"; }
+}
+
+## Licznik wystąpień: `Counter("abracadabra")["a"] == 5`.
+class Counter(dict) {
+    con(elementy = none, **nazwane) {
+        super().con();
+        if elementy is not none { this.update(elementy); }
+        for k in nazwane { this[k] = this.get(k, 0) + nazwane[k]; }
+    }
+    met __getitem__(k) { return this.get(k, 0); }
+    met update(elementy) {
+        if isinstance(elementy, dict) { for k in elementy { this[k] = this.get(k, 0) + elementy[k]; } }
+        else { for x in elementy { this[x] = this.get(x, 0) + 1; } }
+    }
+    met subtract(elementy) {
+        if isinstance(elementy, dict) { for k in elementy { this[k] = this.get(k, 0) - elementy[k]; } }
+        else { for x in elementy { this[x] = this.get(x, 0) - 1; } }
+    }
+    ## Lista par (element, liczba) od najczęstszych.
+    met most_common(n: int? = none) {
+        pary = sorted(list(this.items()), key = p => -p[1]);
+        return pary if n is none else pary[:n];
+    }
+    met elements() {
+        wynik = [];
+        for k in this.keys() { for i in range(this.get(k, 0)) { wynik.append(k); } }
+        return wynik;
+    }
+    met(int) total() { return sum(list(this.values())); }
+    met __add__(inny) {
+        w = Counter();
+        for k in this.keys() { w[k] = this.get(k, 0); }
+        for k in inny.keys() { w[k] = w.get(k, 0) + inny.get(k, 0); }
+        return w;
+    }
+    met(str) __repr__() { return "Counter({" + ", ".join([f"{repr(p[0])}: {p[1]}" for p in this.most_common()]) + "})"; }
+}
+
+## Słownik z wartością domyślną: `d = defaultdict(list); d["x"].append(1);`
+class defaultdict(dict) {
+    con(fabryka = none, poczatkowe = none) {
+        super().con();
+        this.default_factory = fabryka;
+        if poczatkowe is not none { for k in poczatkowe { this[k] = poczatkowe[k]; } }
+    }
+    met __getitem__(k) {
+        if k not in this {
+            if this.default_factory is none { raise KeyError(repr(k)); }
+            this[k] = this.default_factory();
+        }
+        return this.get(k);
+    }
+    met(str) __repr__() { return "defaultdict(" + repr(dict(list(this.items()))) + ")"; }
+}
+
+## Słownik pamiętający kolejność wstawiania (zwykły `dict` w Axiom też ją zachowuje).
+class OrderedDict(dict) {
+    con(poczatkowe = none) {
+        super().con();
+        if poczatkowe is not none {
+            if isinstance(poczatkowe, dict) { for k in poczatkowe { this[k] = poczatkowe[k]; } }
+            else { for p in poczatkowe { this[p[0]] = p[1]; } }
+        }
+    }
+    met move_to_end(k, last: bool = true) {
+        v = this.pop(k);
+        if last { this[k] = v; return; }
+        reszta = list(this.items());
+        this.clear();
+        this[k] = v;
+        for p in reszta { this[p[0]] = p[1]; }
+    }
+    met popitem(last: bool = true) {
+        klucze = list(this.keys());
+        if not klucze { raise KeyError("popitem(): słownik jest pusty"); }
+        k = klucze[-1] if last else klucze[0];
+        return (k, this.pop(k));
+    }
+}
+
+class _Rekord {
+    con(nazwa, pola, wartosci) {
+        this._nazwa = nazwa;
+        this._fields = pola;
+        for i in range(len(pola)) { setattr(this, pola[i], wartosci[i]); }
+    }
+    met _asdict() { return {p: getattr(this, p) for p in _fields}; }
+    met _replace(**zmiany) {
+        w = [zmiany[p] if p in zmiany else getattr(this, p) for p in _fields];
+        return _Rekord(_nazwa, _fields, w);
+    }
+    met __iter__() { return [getattr(this, p) for p in _fields]; }
+    met __getitem__(i: int) { return getattr(this, _fields[i]); }
+    met(int) __len__() { return len(_fields); }
+    met(bool) __eq__(inny) { return list(this) == list(inny); }
+    met __hash__() { return hash(tuple(list(this))); }
+    met(str) __repr__() { return _nazwa + "(" + ", ".join([f"{p}={repr(getattr(this, p))}" for p in _fields]) + ")"; }
+}
+
+## Fabryka prostych rekordów: `Punkt = namedtuple("Punkt", ["x", "y"]); p = Punkt(1, 2);`
+fun namedtuple(nazwa: str, pola) {
+    if isinstance(pola, str) { pola = pola.replace(",", " ").split(); }
+    pola = list(pola);
+    fun utworz(*args, **kwargs) {
+        if len(args) + len(kwargs) != len(pola) {
+            raise TypeError(f"{nazwa}() oczekuje {len(pola)} wartości, podano {len(args) + len(kwargs)}");
+        }
+        wartosci = list(args);
+        for p in pola[len(args):] {
+            if p not in kwargs { raise TypeError(f"{nazwa}(): brak pola '{p}'"); }
+            wartosci.append(kwargs[p]);
+        }
+        return _Rekord(nazwa, pola, wartosci);
+    }
+    return utworz;
+}
+
+test "deque" {
+    d = deque([1, 2, 3]);
+    d.appendleft(0); d.append(4);
+    assert(d.popleft() == 0 and d.pop() == 4 and list(d) == [1, 2, 3] and len(d) == 3);
+    d.rotate(1);
+    assert(list(d) == [3, 1, 2] and 3 in d and d[0] == 3);
+    o = deque([1, 2, 3, 4], maxlen = 2);
+    assert(list(o) == [3, 4]);
+    k = deque();
+    for i in range(100) { k.append(i); }
+    assert([k.popleft() for i in range(100)] == list(range(100)));
+}
+test "Counter" {
+    c = Counter("abracadabra");
+    assert(c["a"] == 5 and c["z"] == 0 and c.most_common(2) == [("a", 5), ("b", 2)] and c.total() == 11);
+    c.update(["z", "z"]);
+    assert(c["z"] == 2 and (Counter("ab") + Counter("b"))["b"] == 2);
+}
+test "defaultdict i OrderedDict" {
+    d = defaultdict(list);
+    d["x"].append(1); d["x"].append(2);
+    assert(d["x"] == [1, 2] and len(d) == 1 and "y" not in d);
+    licz = defaultdict(int);
+    for z in "aab" { licz[z] += 1; }
+    assert(licz["a"] == 2 and licz["b"] == 1);
+    o = OrderedDict([("a", 1), ("b", 2), ("c", 3)]);
+    o.move_to_end("a");
+    assert(list(o.keys()) == ["b", "c", "a"] and o.popitem() == ("a", 1) and o.popitem(last = false) == ("b", 2));
+}
+test "namedtuple" {
+    Punkt = namedtuple("Punkt", "x y");
+    p = Punkt(1, y = 2);
+    assert(p.x == 1 and p[1] == 2 and repr(p) == "Punkt(x=1, y=2)" and p._replace(x = 5).x == 5 and list(p) == [1, 2]);
+}

@@ -1,0 +1,26 @@
+# Menedżer pakietów: axiom new / add --path / run / remove (w katalogu tymczasowym)
+import sys; import os; import subprocess; import tempfile; import pathlib;
+
+fun ax(args: list, kat: str) {
+    r = subprocess.run([sys.executable] + args, capture_output = true, text = true, cwd = kat);
+    return (r.returncode, r.stdout.replace("\\", "/"));
+}
+
+with tempfile.TemporaryDirectory() as tmp {
+    print(ax(["new", "app"], tmp)[0], ax(["new", "lib1"], tmp)[0]);
+    lib = pathlib.Path(tmp) / "lib1" / "src";
+    (lib / "lib1.ax").write_text("import lib1.pom;\nfun(int) podwoj(x: int) { return 2 * x; }\nfun wiadomosc() { return pom.TEKST; }\n");
+    (lib / "pom.ax").write_text("const TEKST = \"z pakietu\";\n");
+    app = str(pathlib.Path(tmp) / "app");
+    (pathlib.Path(app) / "src" / "main.ax").write_text("import lib1;\nfun main() { print(lib1.podwoj(21), lib1.wiadomosc()); }\n");
+    kod, wyj = ax(["add", "lib1", "--path", "../lib1"], app);
+    print(kod, "Dodano lib1" in wyj);
+    toml = (pathlib.Path(app) / "axiom.toml").read_text();
+    print("lib1 = { path = \"../lib1\" }" in toml, "# json5" in toml);
+    print(ax(["run"], app));
+    print(ax(["test"], app)[0]);
+    print(ax(["deps"], app)[1].split()[0:3]);
+    kod, wyj = ax(["remove", "lib1"], app);
+    print(kod, "lib1 =" in (pathlib.Path(app) / "axiom.toml").read_text());
+    print(ax(["remove", "brak"], app)[0]);
+}

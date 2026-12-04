@@ -1,0 +1,26 @@
+<sqlite3.Connection ':memory:'>
+1 1 true
+3
+false
+['id', 'imie', 'wiek', 'wzrost', 'zdjecie']
+(1, 'Ala', 30, 1.65, b'\x00\xff')
+[(2, 'Olek', 25, none, none), (3, 'Zośka', 41, none, none)]
+[(4, 'Jan', none, none, none)] none
+Ala 30
+Zośka 41
+(4, 32.0, 1.65)
+('zażółć gęślą', 6, 7.0, none)
+4
+IntegrityError: UNIQUE constraint failed: osoby.imie
+[('Ewa',)]
+(3,)
+<class 'sqlite3.OperationalError'> near "SELEC": syntax error
+<class 'sqlite3.OperationalError'> no such table: brak
+<class 'sqlite3.ProgrammingError'> zapytanie ma 1 parametrów, podano 2
+<class 'sqlite3.ProgrammingError'> execute() wykonuje jedno zapytanie — kilka naraz: executescript()
+<class 'sqlite3.ProgrammingError'> brak wartości parametru 'a'
+<class 'sqlite3.ProgrammingError'> parametr 1: nieobsługiwany typ 'list' (dozwolone: none, bool, int, float, str, bytes)
+<sqlite3.Connection ':memory:' (zamknięte)>
+<class 'sqlite3.ProgrammingError'> operacja na zamkniętej bazie danych
+true true
+[exit 0]

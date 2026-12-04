@@ -1,0 +1,2 @@
+test_blad_srednik.ax:1:6: błąd składni: brak ';' na końcu instrukcji (dalej: 'print')
+[exit 1]

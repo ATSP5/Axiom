@@ -1,0 +1,44 @@
+Zwierze(Ogólne) ...
+Pies(Burek) Hau!
+true
+Punkt3(x=3.0, y=4.0, z=1.0) 5.099019527435303 true
+Kolor.Zielony 1 10 ['Czerwony', 'Zielony', 'Niebieski']
+ok 0.25 Wynik.Ok(0.25)
+błąd: dzielenie przez zero Wynik.Blad('dzielenie przez zero')
+zero
+ujemna całkowita
+mała
+liczba
+liczba
+lista od 7
+słownik typu A
+punkt na osi
+punkt 2.0,3.0
+coś innego
+idę na północ
+true false 9.0
+klasa Licz klasa Licz 1 2 10 2
+wynik 5.0
+bez błędów
+finally 2
+złapano: zero! MojBlad
+finally 0
+indeks: indeks listy poza zakresem
+klucz: 'b'
+zero div
+finally przed return
+z try
+otwieram 1
+otwieram 2
+w środku 1 2
+zamykam 2 none
+zamykam 1 none
+ciało
+defer 2
+defer 1
+Wektor(4, 6) Wektor(3, 6) true 2
+[0, 1, 4, 9, 16] 14
+licznik 3
+[0, 1, 2]
+global 99
+[exit 0]

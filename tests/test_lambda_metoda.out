@@ -1,0 +1,7 @@
+5
+7
+100
+3 100
+0
+test_lambda_metoda.ax:15: ostrzeżenie: przypisanie do 'wartsc' tworzy zmienną lokalną metody, a obiekt ma pole 'wartosc' — literówka? (pole: 'wartosc = ...' lub 'this.wartosc = ...')
+[exit 0]

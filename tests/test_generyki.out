@@ -1,0 +1,40 @@
+[1, 2, 3] <class 'List<int>'> 3 [2, 3]
+TypeError: element List: oczekiwano typu int, otrzymano str ('x')
+TypeError: element List: oczekiwano typu int, otrzymano float (2.5)
+TypeError: element List: oczekiwano typu int, otrzymano NoneType (none)
+[1.0, 2.0]
+TypeError: element List: oczekiwano typu Osoba, otrzymano str ('Adam')
+[Osoba(Ewa), Osoba(Jan)] ['Ewa', 'Jan']
+TypeError: klucz Dict: oczekiwano typu str, otrzymano int (5)
+TypeError: wartość Dict: oczekiwano typu int, otrzymano str ('dużo')
+{'Ewa': 30, 'Jan': 25}
+TypeError: element Set: oczekiwano typu str, otrzymano int (1)
+set{'a'}
+TypeError: element List: oczekiwano typu List<int>, otrzymano list (['x'])
+[[1, 2]]
+true false true true
+6 9
+TypeError: xs: oczekiwano typu List<int>, otrzymano List<float> ([1.0, 2.0])
+TypeError (adnotacja): element List: oczekiwano typu str, otrzymano int (1)
+5 Box<int> true true false
+TypeError: v: oczekiwano typu int (T), otrzymano str ('tekst')
+TypeError: v: oczekiwano typu int (T), otrzymano str ('x')
+#5 Box<str>
+true false
+cokolwiek
+Para<str, f64>(klucz='pi', wartosc=3.0) Para<str, f64>
+TypeError: klucz: oczekiwano typu str (K), otrzymano int (1)
+Box<int>
+TypeError: x: oczekiwano typu Box<int>, otrzymano Box<str> (<Box<str> object>)
+TypeError: x: oczekiwano typu str (T), otrzymano int (3)
+b 1 ['a'] true
+7 2.5 b 2.0 1 x
+TypeError: nie można wywnioskować typu T z argumentów typów: int, str (podaj typ jawnie, np. f<int>(...))
+TypeError: b: oczekiwano typu int (T), otrzymano float (2.5)
+To jest Burek
+TypeError: przedstaw: typ Kamien nie spełnia ograniczenia T: Imienny
+Klatka<Pies>
+TypeError: Klatka<Kamien>: typ Kamien nie spełnia ograniczenia T: Imienny
+TypeError: Box oczekuje 1 argumentu typu, podano 2
+TypeError: typ 'Osoba' nie jest generyczny
+[exit 0]

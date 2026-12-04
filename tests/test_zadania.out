@@ -1,0 +1,36 @@
+start 1
+start 2
+start 3
+koniec 2
+koniec 3
+koniec 1
+[10, 20, 30] rownolegle: true
+suma z kanalu 15
+try 1 1 false
+[2, 3, 4] true
+mutex 200
+Atomic(1) true 1
+zlapano ups
+start 9
+timeout: zadanie 'pobierz' nie zakończyło się w ciągu 0.05 s
+anulowane
+semafor max 2
+start 4
+start 5
+koniec 5
+pierwsze 1
+TimeoutError: Channel.recv(): upłynął limit czasu
+['przed1', 'przed2', 'przed3', 'po', 'po', 'po']
+false <task czekaj: w toku>
+obudzony 1
+async for 1
+async for 2
+start 7
+koniec 7
+koniec 4
+Nieodebrany wyjątek w zadaniu 'zly2':
+Ślad wywołań (najnowsze na końcu):
+  test_zadania.ax:75 (wywołanie zly2)
+  test_zadania.ax:74
+KeyError: brak
+[exit 0]

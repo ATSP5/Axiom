@@ -1,0 +1,19 @@
+3 szt. po 2.50 zł (ok)    ab|cd   |00042 ff % x=7 5
+1 2 3 koniec
+1 2 none
+[2, 5]
+{'b': 2}
+{'q': 2} ['q'] false
+[[1, 2], {'k': [3, 4]}] [[1, 2, 9], {'k': [3]}]
+przez stdout
+do obiektu
+11 9
+2.5 2.0 1.2909944487358056 mat[1, 3, 6] mat[1, 2, 3] 24.0
+2 -1 -2.0 -1.0 3 true mat[false, true] 3.141592653589793
+mat[1, 2]
+1 + 2 = 3
+3.142 3.142 42 a1b ABC 10
+true
+blad: kod 7
+na stderr
+[exit 0]

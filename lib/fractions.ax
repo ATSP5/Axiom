@@ -1,0 +1,112 @@
+## Moduł `fractions` — ułamki zwykłe o dowolnej precyzji (licznik i mianownik są liczbami całkowitymi).
+import math;
+
+class Fraction {
+    ## `Fraction(3, 4)`, `Fraction("3/4")`, `Fraction(0.75)`, `Fraction(5)`.
+    con(licznik = 0, mianownik = 1) {
+        if isinstance(licznik, str) {
+            tekst = licznik.strip();
+            if "/" in tekst {
+                czesci = tekst.split("/");
+                licznik = int(czesci[0].strip());
+                mianownik = int(czesci[1].strip()) * mianownik;
+            } elif "." in tekst {
+                (calosc, ulamek) = tekst.split(".");
+                mianownik = mianownik * 10 ^ len(ulamek);
+                licznik = int(calosc + ulamek);
+            } else { licznik = int(tekst); }
+        }
+        if isinstance(licznik, Fraction) { mianownik = mianownik * licznik.denominator; licznik = licznik.numerator; }
+        if isinstance(mianownik, Fraction) { licznik = licznik * mianownik.denominator; mianownik = mianownik.numerator; }
+        if isinstance(licznik, float) {
+            # dokładne przedstawienie liczby zmiennoprzecinkowej: mnożenie przez 2 aż do liczby całkowitej
+            while licznik != math.floor(licznik) { licznik = licznik * 2; mianownik = mianownik * 2; }
+            licznik = int(licznik);
+        }
+        if mianownik == 0 { raise ZeroDivisionError("Fraction: mianownik równy zero"); }
+        if mianownik < 0 { licznik = -licznik; mianownik = -mianownik; }
+        d = math.gcd(abs(licznik), mianownik);
+        this.numerator = licznik // d;
+        this.denominator = mianownik // d;
+    }
+    fun _u(x) { return x if isinstance(x, Fraction) else Fraction(x); }
+    met __add__(o) {
+        if isinstance(o, float) { return float(this) + o; }
+        o = Fraction._u(o);
+        return Fraction(numerator * o.denominator + o.numerator * denominator, denominator * o.denominator);
+    }
+    met __radd__(o) { return this + o; }
+    met __sub__(o) {
+        if isinstance(o, float) { return float(this) - o; }
+        o = Fraction._u(o);
+        return Fraction(numerator * o.denominator - o.numerator * denominator, denominator * o.denominator);
+    }
+    met __rsub__(o) { return Fraction._u(o) - this; }
+    met __mul__(o) {
+        if isinstance(o, float) { return float(this) * o; }
+        o = Fraction._u(o);
+        return Fraction(numerator * o.numerator, denominator * o.denominator);
+    }
+    met __rmul__(o) { return this * o; }
+    met __truediv__(o) {
+        if isinstance(o, float) { return float(this) / o; }
+        o = Fraction._u(o);
+        return Fraction(numerator * o.denominator, denominator * o.numerator);
+    }
+    met __rtruediv__(o) { return Fraction._u(o) / this; }
+    met __pow__(n) {
+        if isinstance(n, int) {
+            if n >= 0 { return Fraction(numerator ^ n, denominator ^ n); }
+            return Fraction(denominator ^ (-n), numerator ^ (-n));
+        }
+        return float(this) ^ float(n);
+    }
+    met __neg__() { return Fraction(-numerator, denominator); }
+    met __abs__() { return Fraction(abs(numerator), denominator); }
+    met(bool) __eq__(o) {
+        if isinstance(o, float) { return float(this) == o; }
+        if not isinstance(o, (Fraction, int)) { return false; }
+        o = Fraction._u(o);
+        return numerator == o.numerator and denominator == o.denominator;
+    }
+    met(bool) __lt__(o) {
+        if isinstance(o, float) { return float(this) < o; }
+        o = Fraction._u(o);
+        return numerator * o.denominator < o.numerator * denominator;
+    }
+    met(bool) __le__(o) { return this == o or this < o; }
+    met(bool) __gt__(o) { return not (this <= o); }
+    met(bool) __ge__(o) { return not (this < o); }
+    met __hash__() { return hash((numerator, denominator)) if denominator != 1 else hash(numerator); }
+    met(float) __float__() { return numerator / denominator; }
+    met(int) __int__() { return numerator // denominator if numerator >= 0 else -((-numerator) // denominator); }
+    met(bool) __bool__() { return numerator != 0; }
+    ## Najbliższy ułamek o mianowniku nie większym niż `max_mianownik`.
+    met limit_denominator(max_mianownik: int = 1000000) {
+        if denominator <= max_mianownik { return this; }
+        (p0, q0, p1, q1) = (0, 1, 1, 0);
+        (n, d) = (numerator, denominator);
+        while true {
+            a = n // d;
+            q2 = q0 + a * q1;
+            if q2 > max_mianownik { break; }
+            (p0, q0, p1, q1) = (p1, q1, p0 + a * p1, q2);
+            (n, d) = (d, n - a * d);
+        }
+        k = (max_mianownik - q0) // q1;
+        g1 = Fraction(p0 + k * p1, q0 + k * q1);
+        g2 = Fraction(p1, q1);
+        return g2 if abs(g2 - this) <= abs(g1 - this) else g1;
+    }
+    met(str) __str__() { return str(numerator) if denominator == 1 else f"{numerator}/{denominator}"; }
+    met(str) __repr__() { return f"Fraction({numerator}, {denominator})"; }
+}
+
+test "Fraction" {
+    a = Fraction(1, 3); b = Fraction(1, 6);
+    assert(a + b == Fraction(1, 2) and a - b == b and a * b == Fraction(1, 18) and a / b == 2 and str(a + b) == "1/2");
+    assert(Fraction("3/4") == Fraction(0.75) and Fraction("1.25") == Fraction(5, 4) and Fraction(6, -8) == Fraction(-3, 4));
+    assert(a < b * 3 and a ^ 2 == Fraction(1, 9) and a ^ -1 == 3 and float(Fraction(1, 4)) == 0.25 and 1 + a == Fraction(4, 3));
+    assert(Fraction(3.141592653589793).limit_denominator(1000) == Fraction(355, 113) and sum([a, a, a], Fraction(0)) == 1);
+    assert(Fraction(1, 3) + Fraction(2, 3) == 1 and str(Fraction(2 ^ 100, 2 ^ 98)) == "4" and {Fraction(1, 2): "pół"}[Fraction(2, 4)] == "pół");
+}

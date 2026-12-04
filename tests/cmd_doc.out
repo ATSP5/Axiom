@@ -1,0 +1,34 @@
+# Moduł `dokumentowany`
+
+Moduł geometrii.
+Zawiera punkt i funkcję odległości.
+
+## Stałe i typy
+
+### `const PI: f64 = 3.14159`
+
+Liczba pi z dokładnością do 5 miejsc.
+
+## Funkcje
+
+### `fun(f64) odleglosc(a: Punkt, b: Punkt)`
+
+Odległość między punktami.
+
+## Typy
+
+### `struct Punkt`
+
+Punkt na płaszczyźnie.
+
+#### `x: f64`
+
+Współrzędna x.
+
+#### `y: f64`
+
+#### `met(f64) dlugosc()`
+
+Długość wektora od początku układu.
+
+[exit 0]

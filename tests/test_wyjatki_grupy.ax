@@ -1,0 +1,9 @@
+# except* — grupy wyjątków.
+try { raise ExceptionGroup("g", [ValueError("a"), TypeError("b"), ValueError("c")]); }
+except* ValueError as g { print("ValueError:", g.exceptions); }
+except* TypeError as g { print("TypeError:", g.exceptions); }
+try {
+    try { raise ExceptionGroup("h", [KeyError("k"), ValueError("v")]); }
+    except* ValueError as g { print("tylko", g.exceptions); }
+} except ExceptionGroup as reszta { print("reszta:", reszta.exceptions); }
+try { raise ValueError("pojedynczy"); } except* ValueError as g { print("opakowany:", g.exceptions); }

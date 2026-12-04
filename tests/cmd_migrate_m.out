@@ -1,0 +1,41 @@
+# Przekonwertowano z narzedzia/przyklad.m przez axiom migrate
+# Do ręcznego sprawdzenia:
+#   linia 15: pętla od 1: jeśli 'k' służy jako indeks, użyj 0 to n - 1 (indeksy od 0) — indeksy k w [ ] przesunięto o -1
+#   linia 26: funkcja 'podziel' zwraca kilka wartości — w Axiom krotkę: (a, b) = podziel(...)
+#   linia 26: funkcje lokalne skryptu przeniesione na początek pliku (w Axiom definicja musi być przed wywołaniem)
+
+# Przykład do testu konwertera MATLAB -> Axiom (axiom migrate przyklad.m)
+fun podziel(a, b) {   # iloraz i reszta
+    q = floor(a / b);
+    r = a - q * b;
+    return (q, r);
+}
+
+v = mat[3, 9, 2, 7];
+(m, i) = (max(v), argmax(v) + 1);
+fprintf("max %g na pozycji %d, element %g\n", m, i, v[i - 1]);
+j = argmin(v) + 1;
+fprintf("min na pozycji %d\n", j);
+f = (t) => t.^2 + 1;
+fprintf("f(3) = %g\n", f(3));
+g = sqrt;
+fprintf("g(16) = %g\n", g(16));
+A = mat[1, 2, 3; 4, 5, 6];
+(r, c) = size(A);
+fprintf("%d x %d, A(2,3) = %g, A(end,1) = %g\n", r, c, A[1, 2], A[end, 0]);
+s = 0;
+for k in 1 to numel(v) {
+    s = s + v[k - 1];
+}
+(q, w) = podziel(17, 5);
+fprintf("suma %g, 17 = 5*%d + %d\n", s, q, w);
+if s > 10 {
+    disp("duzo");
+} else {
+    disp("malo");
+}
+Miejsca do ręcznego sprawdzenia (3):
+  narzedzia/przyklad.m:15: pętla od 1: jeśli 'k' służy jako indeks, użyj 0 to n - 1 (indeksy od 0) — indeksy k w [ ] przesunięto o -1
+  narzedzia/przyklad.m:26: funkcja 'podziel' zwraca kilka wartości — w Axiom krotkę: (a, b) = podziel(...)
+  narzedzia/przyklad.m:26: funkcje lokalne skryptu przeniesione na początek pliku (w Axiom definicja musi być przed wywołaniem)
+[exit 0]

@@ -1,0 +1,24 @@
+# Leniwe generatory (yield) na włóknach.
+fun naturalne() { n = 0; while true { yield n; n += 1; } }   # nieskończony
+fun kwadraty(xs) { for x in xs { print("  licze", x); yield x * x; } }
+g = naturalne();
+print(next(g), next(g), next(g), type(g));
+k = kwadraty([1, 2, 3]);
+print("utworzony (nic nie policzono)");
+for v in k { print("dostałem", v); if v == 4 { break; } }
+print("po break:", next(k, "koniec"), next(k, "koniec"));
+fun liczby() { yield from [1, 2]; yield from kwadraty([3]); yield 10; }
+print(list(liczby()));
+fun echo() { x = yield "start"; while true { x = yield f"echo {x}"; } }
+e = echo(); print(next(e), e.send("a"), e.send("b"));
+fun zly() { yield 1; raise ValueError("w generatorze"); }
+z = zly(); print(next(z));
+try { next(z); } except ValueError as er { print("ValueError:", er); }
+try { next(z); } except StopIteration { print("StopIteration"); }
+fun fib() { a = 0; b = 1; while true { yield a; (a, b) = (b, a + b); } }
+f = fib(); wynik = [next(f) for _ in range(0, 100)]; print(wynik[-1]);
+class Drzewo { con(w, d = []) { this.w = w; this.d = d; }
+    met __iter__() { yield w; for c in d { yield from c; } } }
+print(list(Drzewo(1, [Drzewo(2, [Drzewo(3)]), Drzewo(4)])));
+fun duzo() { for i in range(0, 1000) { yield i; } }
+print(sum(duzo()), [x for x in duzo() if x > 997]);

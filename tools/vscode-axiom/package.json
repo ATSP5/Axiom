@@ -1,0 +1,59 @@
+{
+    "name": "axiom-language",
+    "displayName": "Axiom",
+    "description": "Język Axiom (.ax): podświetlanie składni, serwer języka (podpowiedzi, błędy na bieżąco, przejdź do definicji, zmiana nazwy, formatowanie), uruchamianie, testy i debugger",
+    "version": "0.2.0",
+    "publisher": "axiom",
+    "engines": { "vscode": "^1.70.0" },
+    "categories": ["Programming Languages", "Debuggers", "Formatters"],
+    "main": "./extension.js",
+    "activationEvents": ["onLanguage:axiom", "onDebugResolve:axiom", "workspaceContains:**/*.ax"],
+    "contributes": {
+        "languages": [{
+            "id": "axiom",
+            "aliases": ["Axiom", "axiom"],
+            "extensions": [".ax"],
+            "configuration": "./language-configuration.json"
+        }],
+        "grammars": [{
+            "language": "axiom",
+            "scopeName": "source.axiom",
+            "path": "./syntaxes/axiom.tmLanguage.json"
+        }],
+        "snippets": [{ "language": "axiom", "path": "./snippets/axiom.json" }],
+        "configuration": {
+            "title": "Axiom",
+            "properties": {
+                "axiom.path": { "type": "string", "default": "", "description": "Ścieżka do axiom.exe (domyślnie bin/axiom.exe w folderze roboczym albo axiom z PATH)." },
+                "axiom.languageServer": { "type": "boolean", "default": true, "description": "Uruchamiaj serwer języka (axiom lsp)." }
+            }
+        },
+        "commands": [
+            { "command": "axiom.run", "title": "Axiom: uruchom bieżący plik" },
+            { "command": "axiom.test", "title": "Axiom: uruchom testy" },
+            { "command": "axiom.repl", "title": "Axiom: konsola interaktywna (REPL)" },
+            { "command": "axiom.restartServer", "title": "Axiom: uruchom ponownie serwer języka" }
+        ],
+        "breakpoints": [{ "language": "axiom" }],
+        "debuggers": [{
+            "type": "axiom",
+            "label": "Axiom",
+            "languages": ["axiom"],
+            "configurationAttributes": {
+                "launch": {
+                    "required": ["program"],
+                    "properties": {
+                        "program": { "type": "string", "description": "Plik .ax do uruchomienia", "default": "${file}" },
+                        "args": { "type": "array", "items": { "type": "string" }, "default": [] },
+                        "stopOnEntry": { "type": "boolean", "default": false }
+                    }
+                }
+            },
+            "initialConfigurations": [{ "type": "axiom", "request": "launch", "name": "Axiom: debuguj bieżący plik", "program": "${file}" }],
+            "configurationSnippets": [{
+                "label": "Axiom: uruchom plik",
+                "body": { "type": "axiom", "request": "launch", "name": "Axiom", "program": "^\"\\${file}\"" }
+            }]
+        }]
+    }
+}

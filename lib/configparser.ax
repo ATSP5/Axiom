@@ -1,0 +1,131 @@
+## Moduł `configparser` — pliki konfiguracyjne INI: sekcje `[nazwa]`, wpisy `klucz = wartość`, komentarze `#` i `;`.
+
+class ConfigParser {
+    con() { this._sekcje = {:}; }
+
+    ## Wczytuje konfigurację z tekstu.
+    met read_string(tekst: str) {
+        biezaca = none;
+        ostatni = none;
+        nr = 0;
+        for linia in tekst.split("\n") {
+            nr += 1;
+            surowa = linia.rstrip("\r");
+            czysta = surowa.strip();
+            if czysta == "" or czysta.startswith("#") or czysta.startswith(";") { continue; }
+            if czysta.startswith("[") {
+                if not czysta.endswith("]") { raise ValueError(f"INI, linia {nr}: brak ']' w nagłówku sekcji"); }
+                biezaca = czysta[1:-1].strip();
+                if biezaca not in _sekcje { _sekcje[biezaca] = {:}; }
+                ostatni = none;
+                continue;
+            }
+            if biezaca is none { raise ValueError(f"INI, linia {nr}: wpis poza sekcją"); }
+            if (surowa.startswith(" ") or surowa.startswith("\t")) and ostatni is not none {
+                _sekcje[biezaca][ostatni] += "\n" + czysta;      # kontynuacja wartości w kolejnej linii
+                continue;
+            }
+            poz_r = czysta.find("=");
+            poz_d = czysta.find(":");
+            poz = poz_r if poz_d < 0 or (poz_r >= 0 and poz_r < poz_d) else poz_d;
+            klucz = czysta.lower();
+            wartosc = "";
+            if poz >= 0 { klucz = czysta[:poz].strip().lower(); wartosc = czysta[poz + 1:].strip(); }
+            _sekcje[biezaca][klucz] = wartosc;
+            ostatni = klucz;
+        }
+    }
+    ## Wczytuje plik (albo listę plików); brakujące pliki są pomijane. Zwraca listę wczytanych.
+    met read(sciezki, encoding: str = "utf-8") {
+        if isinstance(sciezki, str) { sciezki = [sciezki]; }
+        wczytane = [];
+        for s in sciezki {
+            f = none;
+            try { f = open(str(s), "r", encoding = encoding); } except OSError { continue; }
+            this.read_string(f.read());
+            f.close();
+            wczytane.append(str(s));
+        }
+        return wczytane;
+    }
+    met sections() { return list(_sekcje.keys()); }
+    met(bool) has_section(sekcja: str) { return sekcja in _sekcje; }
+    met(bool) has_option(sekcja: str, klucz: str) { return sekcja in _sekcje and klucz.lower() in _sekcje[sekcja]; }
+    met options(sekcja: str) { return list(this._sekcja(sekcja).keys()); }
+    met items(sekcja: str) { return list(this._sekcja(sekcja).items()); }
+    met _sekcja(sekcja: str) {
+        if sekcja not in _sekcje { raise KeyError(f"brak sekcji '{sekcja}'"); }
+        return _sekcje[sekcja];
+    }
+    ## Wartość jako tekst; `fallback` zamiast błędu, gdy brak sekcji lub klucza.
+    met get(sekcja: str, klucz: str, fallback = none) {
+        if this.has_option(sekcja, klucz) { return _sekcje[sekcja][klucz.lower()]; }
+        if fallback is not none { return fallback; }
+        this._sekcja(sekcja);
+        raise KeyError(f"brak klucza '{klucz}' w sekcji '{sekcja}'");
+    }
+    met getint(sekcja: str, klucz: str, fallback = none) {
+        w = this.get(sekcja, klucz, fallback);
+        return int(w) if isinstance(w, str) else w;
+    }
+    met getfloat(sekcja: str, klucz: str, fallback = none) {
+        w = this.get(sekcja, klucz, fallback);
+        return float(w) if isinstance(w, str) else w;
+    }
+    met getboolean(sekcja: str, klucz: str, fallback = none) {
+        w = this.get(sekcja, klucz, fallback);
+        if not isinstance(w, str) { return w; }
+        t = w.lower();
+        if t in ["1", "yes", "true", "on", "tak"] { return true; }
+        if t in ["0", "no", "false", "off", "nie"] { return false; }
+        raise ValueError(f"'{w}' nie jest wartością logiczną");
+    }
+    met add_section(sekcja: str) {
+        if sekcja in _sekcje { raise ValueError(f"sekcja '{sekcja}' już istnieje"); }
+        _sekcje[sekcja] = {:};
+    }
+    met set(sekcja: str, klucz: str, wartosc) { this._sekcja(sekcja)[klucz.lower()] = str(wartosc); }
+    met(bool) remove_option(sekcja: str, klucz: str) {
+        s = this._sekcja(sekcja);
+        if klucz.lower() not in s { return false; }
+        s.pop(klucz.lower());
+        return true;
+    }
+    met(bool) remove_section(sekcja: str) {
+        if sekcja not in _sekcje { return false; }
+        _sekcje.pop(sekcja);
+        return true;
+    }
+    met __getitem__(sekcja: str) { return this._sekcja(sekcja); }
+    met(bool) __contains__(sekcja: str) { return sekcja in _sekcje; }
+    ## Zapis w formacie INI jako tekst.
+    met(str) to_string() {
+        linie = [];
+        for s in _sekcje {
+            linie.append(f"[{s}]");
+            for k in _sekcje[s] { linie.append(k + " = " + _sekcje[s][k].replace("\n", "\n    ")); }
+            linie.append("");
+        }
+        return "\n".join(linie);
+    }
+    ## Zapis do pliku (ścieżka albo otwarty plik).
+    met write(cel) {
+        if isinstance(cel, str) { with open(cel, "w") as f { f.write(this.to_string()); } }
+        else { cel.write(this.to_string()); }
+    }
+}
+
+test "configparser" {
+    c = ConfigParser();
+    c.read_string("# komentarz\n[baza]\nHost = localhost\nport: 5432\ndebug = tak\nopis = linia 1\n    linia 2\n\n[puste]\n");
+    assert(c.sections() == ["baza", "puste"] and c.get("baza", "host") == "localhost" and c.getint("baza", "port") == 5432);
+    assert(c.getboolean("baza", "debug") and c.get("baza", "opis") == "linia 1\nlinia 2" and c.get("baza", "brak", fallback = "x") == "x");
+    c.set("puste", "Nowy", 3.5);
+    assert(c.getfloat("puste", "nowy") == 3.5 and c["baza"]["port"] == "5432" and "baza" in c);
+    d = ConfigParser();
+    d.read_string(c.to_string());
+    assert(d.items("baza") == c.items("baza") and d.options("puste") == ["nowy"]);
+    blad = false;
+    try { c.get("nie_ma", "x"); } except KeyError { blad = true; }
+    assert(blad);
+}

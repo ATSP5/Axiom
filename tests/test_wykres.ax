@@ -1,0 +1,48 @@
+# Moduł wykres: SVG bez zapisu na dysk (svg() zwraca tekst).
+import wykres as plt;
+plt.figure(width = 400, height = 300);
+x = linspace(0, 1, 11);
+plt.plot(x, x .^ 2, "r--o", label = "x^2");
+plt.bar(mat[0.2, 0.5], mat[0.3, 0.6], label = "słupki");
+plt.title("Test <wykresu>"); plt.xlabel("x"); plt.legend(); plt.grid();
+s = plt.svg();
+print(s.startswith("<svg"), s.count("<polyline"), s.count("<circle"), "Test &lt;wykresu&gt;" in s, "słupki" in s, 'width="400"' in s);
+plt.clf();
+print(plt.svg().count("<polyline"));
+try { plt.plot(mat[1, 2], mat[1, 2, 3]); } except ValueError as e { print("ValueError:", e); }
+plt.clf();
+plt.errorbar([1, 2, 3], [1, 4, 9], [0.5, 1, 1.5], "o-", capsize = 3);
+plt.fill_between([1, 2, 3], [0, 1, 2], [2, 5, 10]);
+plt.text(2, 5, "napis <1>"); plt.axis("equal");
+s = plt.svg();
+print(s.count("<polygon"), "napis &lt;1&gt;" in s, s.count("<path"));
+plt.clf(); plt.imshow(mat[1, 2; 3, 4], cmap = "gray"); plt.colorbar();
+s = plt.svg();
+print(s.count("crispEdges"), "#000000" in s, "#ffffff" in s);
+try { plt.clf(); plt.colorbar(); } except ValueError as e { print("ValueError:", e); }
+try { plt.axis("cos"); } except ValueError as e { print("ValueError"); }
+# contour: pierścień wokół szczytu (4 odcinki), poziomy domyślne, siatka z meshgrid
+plt.clf();
+Z = mat[0, 1, 0; 1, 2, 1; 0, 1, 0];
+print(plt.contour(Z, levels = [1.5]), plt.svg().count("<polyline"));
+plt.clf();
+print(plt.contour(Z, 3));
+plt.clf();
+(X, Y) = meshgrid(linspace(-2, 2, 21), linspace(-1, 1, 11));
+lv = plt.contour(X, Y, X .^ 2 + Y .^ 2, levels = [0.5, 1], colors = "k");
+s = plt.svg();
+print(lv, s.count("<polyline") > 20, "#000000" in s, "nan" in s);
+try { plt.contour(mat[1, 2]); } except ValueError as e { print("ValueError:", e); }
+# skala logarytmiczna: etykiety potęg 10, wartości <= 0 pomijane
+plt.clf();
+plt.loglog([1, 10, 100, 1000], [1, 100, 10000, 1000000]);
+s = plt.svg();
+print(">1000<" in s, ">1e6<" in s, ">0.1<" in s);
+plt.clf();
+plt.semilogy([0, 1, 2, 3], [0, 0.01, 0.1, 1]);
+plt.bar(mat[1, 2], mat[0.05, 0.5]);
+s = plt.svg();
+print(">0.01<" in s, "nan" in s, "inf" in s);
+plt.clf(); plt.plot([1, 2], [3, 4]); plt.xscale("log"); plt.xscale("linear");
+print(">1.2<" in plt.svg());
+try { plt.yscale("kwadratowa"); } except ValueError as e { print("ValueError:", e); }

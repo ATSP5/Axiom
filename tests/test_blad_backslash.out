@@ -1,0 +1,2 @@
+test_blad_backslash.ax:1:9: błąd składni: znak '\' na końcu linii jest niedozwolony — instrukcja kończy się dopiero na ';'
+[exit 1]

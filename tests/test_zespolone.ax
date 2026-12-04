@@ -1,0 +1,10 @@
+# Liczby zespolone i zakresy zmiennoprzecinkowe.
+import math;
+print(math.sqrt(-1), math.sqrt(-4), 3 + 4i, abs(3 + 4i), (1i)^2, 2j * 2j);
+z = complex(1, -2);
+print(z, z.real, z.imag, z.conj(), conj(z), real(z), imag(z), type(z), z == complex("1-2i"));
+print((1+2i) * (3-1i), (1+2i) / (1-1i), math.exp(1i * math.pi).real, math.log(-1));
+x: complex = 5; print(x, {1i: "a"}[1i], 2 + 0i == 2, f"{3+4i}");
+try { print(1i < 2i); } except TypeError as e { print("TypeError:", e); }
+print(0 to 1 step 0.25);
+print(len(0 to 1 step 0.1), (0 to 1 step 0.1)[-1], 1.0 to 0 step -0.5, 1 to 0 step 0.5);

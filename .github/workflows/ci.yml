@@ -1,0 +1,46 @@
+# Ciągła integracja: budowanie interpretera i testy na Windows, Linux i macOS przy każdej zmianie.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Budowanie (Windows, MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: build.bat
+
+      - name: Budowanie (Linux / macOS, CMake)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+
+      - name: Testy
+        shell: pwsh
+        run: ./tests/run_tests.ps1
+
+      - name: Testy w języku Axiom (axiom test)
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }
+          & $exe test lib --junit junit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Raport JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}
+          path: junit.xml
+          if-no-files-found: ignore

@@ -1,0 +1,8 @@
+start
+Ślad wywołań (najnowsze na końcu):
+  test_blad_slad.ax:8 (wywołanie a)
+  test_blad_slad.ax:1 (wywołanie b)
+  test_blad_slad.ax:2 (wywołanie c)
+  test_blad_slad.ax:5
+IndexError: indeks listy poza zakresem
+[exit 1]

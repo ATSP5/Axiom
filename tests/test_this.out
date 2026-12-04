@@ -1,0 +1,8 @@
+[Ewa] wpłata: saldo=100.0
+[Ewa] wpłata: saldo=150.5
+150.5 150.5 [100.0, 50.5] 155.5 151.5 301.0 AxBank
+AttributeError: obiekt typu 'Konto' nie ma atrybutu 'tmp'
+7 globalne
+licznik 3
+C 2
+[exit 0]

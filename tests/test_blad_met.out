@@ -1,0 +1,2 @@
+test_blad_met.ax:1:1: błąd składni: 'met' może wystąpić tylko w ciele class, struct, interface lub enum — poza klasą użyj 'fun'
+[exit 1]

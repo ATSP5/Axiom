@@ -1,0 +1,20 @@
+# Dziedziczenie po typach wbudowanych.
+class Stos(list) {
+    met push(x) { append(x); }
+    met szczyt() { return this[-1]; }
+}
+s = Stos([1, 2]); s.push(3);
+print(s, len(s), s.szczyt(), s[0], 2 in s, isinstance(s, list), isinstance(s, Stos), type(s).__name__, s.pop(), list(s), sorted(Stos([3, 1, 2])));
+for x in s { print("el", x); }
+s += [9]; print(s, s == [1, 2, 9], s + [0]);
+class Licznik(dict) {
+    con(tekst: str) { super().con(); for z in tekst { this[z] = this.get(z, 0) + 1; } }
+    met najczestszy() { return max(keys(), key = k => this[k]); }
+}
+l = Licznik("abracadabra"); print(l["a"], l.najczestszy(), len(l), "z" in l);
+class Nazwa(str) { met krzyk() { return upper() + "!"; } }
+n = Nazwa("ewa"); print(n.krzyk(), n, f"[{n}]", len(n), n + "?", n.startswith("e"));
+class Punkty(int) { met podwoj() { return this * 2; } }
+print(Punkty(21).podwoj(), Punkty(5) + 1);
+class Pusta(list) { }
+print(Pusta(), bool(Pusta()), bool(Pusta([1])));

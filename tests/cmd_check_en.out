@@ -1,0 +1,2 @@
+test_blad_zakres.ax:2:11: syntax error: range operator '..' does not exist — use 'a to b' (including b) or range(a, b) (excluding b)
+[exit 1]

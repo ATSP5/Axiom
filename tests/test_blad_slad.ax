@@ -1,0 +1,8 @@
+fun a(x) { return b(x) + 1; }
+fun b(x) { return c(x); }
+fun c(x) {
+    lista = [1, 2];
+    return lista[x];
+}
+print("start");
+a(5);

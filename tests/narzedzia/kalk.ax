@@ -1,0 +1,10 @@
+fun dodaj(a, b) { return a + b; }
+fun dziel(a, b) {
+    if b == 0 {
+        raise ZeroDivisionError("zero");
+    }
+    return a / b;
+}
+fun nieuzywana() {
+    print("nigdy");
+}

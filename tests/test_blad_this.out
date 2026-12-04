@@ -1,0 +1,2 @@
+test_blad_this.ax:1:18: błąd składni: 'this' może wystąpić tylko wewnątrz metody ('met') lub konstruktora ('con')
+[exit 1]

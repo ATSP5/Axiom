@@ -1,0 +1,9 @@
+[1, 2] 3 3 1 true true true Stos 3 [1, 2] [1, 2, 3]
+el 1
+el 2
+[1, 2, 9] true [1, 2, 9, 0]
+5 a 5 false
+EWA! ewa [ewa] 3 ewa? true
+42 6
+[] false true
+[exit 0]

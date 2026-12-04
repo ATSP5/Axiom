@@ -1,0 +1,45 @@
+async fun(i32) pobierz(n: i32) { return n * 10; }
+fun oblicz(dane) { return sum(dane); }
+
+async fun(i32) main(args: list[str]) {
+    t = spawn oblicz([1, 2, 3]);
+    wyniki = await gather([pobierz(u) for u in 1 to 3]);
+    print("spawn", await t, "gather", wyniki, t.join());
+
+    # sprawdzanie typów w czasie wykonania
+    try { a: u8 = 300; } except OverflowError as e { print("OverflowError:", e); }
+    try {
+        b: i32 = 5;
+        b = "tekst";
+    } except TypeError as e { print("TypeError:", e); }
+    fun(f64) kw(x: f64) { return x * x; }
+    print(kw(3));
+    try { kw("a"); } except TypeError as e { print("TypeError:", e); }
+    try { 9223372036854775807 + 1; } except OverflowError as e { print("OverflowError:", e); }
+    try { niezdefiniowana; } except NameError as e { print("NameError:", e); }
+    try { const_test(); } except NameError as e { print("NameError:", e); }
+
+    # funkcje wbudowane
+    print(sorted([3, 1, 2], reverse = true), sorted(["bb", "a", "ccc"], key = len), min(4, 2, 8), max([1, 9, 3]));
+    print(list(enumerate("ab")), list(zip([1, 2], "xy")), list(map(lambda x => x + 1, [1, 2])), list(filter(none, [0, 1, 2])));
+    print(round(2.5), round(3.5), round(3.14159, 2), abs(-7), divmod(17, 5), pow(2, 10), pow(3, 4, 5));
+    print(int("42"), int("ff", 16), float("1.5"), str(12), bool(""), hex(255), bin(5), ord("ą"), chr(322));
+    print("a,b,,c".split(","), " x  y ".split(), "-".join(["1", "2"]), "abc".replace("b", "B"), "Hello".startswith("He"));
+    print("{} + {} = {wynik:>4}".format(2, 3, wynik = 5), "abc".find("c"), "zażółć"[2:5], "abcdef"[::2], [1,2,3,4][-2:]);
+    print(7 // 2, -7 // 2, 7 % 3, -7 % 3, 2 ^ 10, 2 ** 10, 2 ^ -1, -2 ^ 2, 2 ^ 3 ^ 2, 10 / 4, 1e20, 0.1 + 0.2, 1 < 2 < 3, 3 in [1, 2, 3]);
+    l = [3, 1, 2];
+    l.sort();
+    l.append(4); l.insert(0, 0); l.extend([5, 6]); l += [7];
+    print(l, l.pop(), l.index(2), l.copy() == l, l is l);
+    d = {"x": 1};
+    d["y"] = 2;
+    d.update({"z": 3});
+    print(d, d.get("q", 0), list(d.keys()), d.pop("x"), "y" in d, len(d));
+    s = set{1, 2};
+    s.add(3);
+    print(s | set{9}, s & set{2, 3, 4}, s - set{1}, 2 in s);
+    print(isinstance(5, int), isinstance(true, int), isinstance(5.0, (int, float)), type("x") == str);
+    print(f"{12345.678:>12,.2f}|{0.25:%}|{255:#x}|{'tekst':^10}|{-5:+d}|{3:*>4}");
+    print(repr("a'b"), repr([1, "x", none, true]), (1,), ());
+    return 3;
+}

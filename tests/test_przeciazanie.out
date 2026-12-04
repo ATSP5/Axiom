@@ -1,0 +1,13 @@
+int str f64 inne inne
+9 12
+6.0 6.0 12.0
+liczba 5 ab ababab Drukarka X Drukarka
+TypeError: brak wariantu obwod(int) pasującego do argumentów; dostępne:
+    obwod(k: Kolo)
+    obwod(p: Prostokat)
+    obwod(k: Kwadrat)
+TypeError: niejednoznaczne wywołanie dwa(int, int); pasuje kilka wariantów:
+    dwa(a: int, b)
+    dwa(a, b: int)
+nowa
+[exit 0]

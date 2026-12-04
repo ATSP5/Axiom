@@ -1,0 +1,155 @@
+## Pokaz składni Axiom: bloki wyznaczają { }, instrukcje kończy ';', wcięcia nie mają znaczenia.
+## Ten plik pokazuje CAŁĄ specyfikację. Składnia przechodzi `axiom check`, ale do uruchomienia
+## w całości potrzebuje tensorów i GPU (etap 5). Dla etapu 1 zobacz: hello.ax, linq.ax, klasy.ax.
+
+import math;
+from kolekcje import Kolejka;
+
+const N = 1 << 20;
+
+# ---------- typowanie dynamiczne i statyczne ----------
+x = 10;
+x = "hello";
+a: i32 = 10;
+b: f32 = 12.5;
+
+# ---------- funkcje i JIT ----------
+@jit
+fun(f32) calculate(x: f32, y: f32) {
+    return x * y + 10.0;
+}
+
+fun(int) fib(n: int) {
+    a, b = 0, 1;
+    for _ in range(0, n) { a, b = b, a + b; }
+    return a;
+}
+
+# ---------- klasy i struktury ----------
+class Zwierze {
+    con(imie: str) { this.imie = imie; }
+    met(str) daj_glos() { return "..."; }
+}
+
+class Pies(Zwierze) {
+    con(imie: str) { super().con(imie); }
+    met(str) daj_glos() { return "Hau!"; }
+}
+
+@layout(c)
+struct Punkt3 {
+    x: f32;
+    y: f32;
+    z: f32;
+}
+
+enum Wynik<T, E> {
+    Ok(T),
+    Blad(E)
+}
+
+fun(Wynik<f64, str>) dziel(a: f64, b: f64) {
+    if b == 0.0 { return Wynik.Blad("dzielenie przez zero"); }
+    return Wynik.Ok(a / b);
+}
+
+# ---------- sterowanie ----------
+fun(str) klasyfikuj(v) {
+    return match v {
+        case 0 => "zero",
+        case int() if v < 0 => "ujemna całkowita",
+        case int() | float() => "liczba",
+        case [pierwszy, *_] => f"lista zaczynająca się od {pierwszy}",
+        case _ => "coś innego"
+    };
+}
+
+# ---------- równoległość ----------
+@parallel
+fun(f32) podwoj(x: f32) { return x * 2; }
+
+fun(f32) suma_kwadratow(dane: tensor<f32, ?>) {
+    s: f32 = 0;
+    parallel for i in range(0, dane.len) reduce(+: s) {
+        s += dane[i] * dane[i];
+    }
+    return s;
+}
+
+# ---------- zapytania (LINQ) ----------
+class Osoba {
+    con(imie: str, miasto: str, wiek: i32) {
+        this.imie = imie; this.miasto = miasto; this.wiek = wiek;
+    }
+}
+
+fun statystyki(osoby: list[Osoba]) {
+    # składnia zapytań, jednowątkowo
+    dorosli = from o in osoby
+              where o.wiek >= 18
+              orderby o.wiek desc, o.imie
+              select (o.imie, o.wiek);
+
+    # grupowanie z kontynuacją
+    miasta = from o in osoby
+             group o by o.miasto into g
+             where g.count() >= 2
+             select (miasto = g.key, srednia = g.average(_.wiek));
+
+    # składnia metod z placeholderem
+    najstarszy = osoby.max_by(_.wiek);
+    imiona_k   = osoby.where(_.imie.startswith("K")).select(_.imie).to_list();
+
+    # wielowątkowo: składnia zapytań i składnia metod
+    ciezkie = parallel from o in osoby
+              where kosztowna_walidacja(o)
+              select o.imie;
+    ile = osoby.par(threads = 4).count(lambda o => kosztowna_walidacja(o));
+
+    for d in dorosli { print(f"{d.imie}: {d.wiek}"); }
+    for m in miasta  { print(f"{m.miasto}: {m.srednia:.1f}"); }
+    print(najstarszy.imie, imiona_k, ciezkie.to_list(), ile);
+}
+
+fun(bool) kosztowna_walidacja(o: Osoba) { return o.wiek % 7 != 0; }
+
+# ---------- GPU ----------
+@cuda
+fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, C: buffer<f32>, n: i32) {
+    i = gpu.global_id(0);
+    if i < n { C[i] = A[i] + B[i]; }
+}
+
+# ---------- FFI ----------
+extern "C" from "libm" {
+    fun(f64) cbrt(x: f64);
+}
+
+# ---------- punkt wejścia ----------
+async fun(i32) main(args: list[str]) {
+    dane = tensor.rand<f32>(N);
+
+    A = tensor.rand<f32>(N).to(gpu);
+    B = tensor.rand<f32>(N).to(gpu);
+    C = tensor.empty<f32>(N, device = gpu);
+
+    cpu_task = spawn suma_kwadratow(dane);
+    gpu_task = cuda.launch(dodaj_wektory, grid = N / 256, block = 256)(A, B, C, N);
+
+    print(f"suma kwadratów = {await cpu_task}");
+    await gpu_task;
+
+    try {
+        match dziel(1.0, 0.0) {
+            case Wynik.Ok(v)   => print(v),
+            case Wynik.Blad(e) => raise ValueError(e)
+        }
+    } except ValueError as e {
+        print(f"błąd: {e}");
+    } finally {
+        print(f"cbrt(27) = {cbrt(27.0)}, fib(30) = {fib(30)}");
+    }
+
+    for z in [Zwierze("Ogólne"), Pies("Burek")] { print(z.daj_glos()); }
+    return 0;
+}

@@ -1,0 +1,21 @@
+spawn 6 gather [10, 20, 30] 6
+OverflowError: wartość 300 poza zakresem typu u8
+TypeError: b: oczekiwano typu i32, otrzymano str ('tekst')
+9.0
+TypeError: x: oczekiwano typu f64, otrzymano str ('a')
+NameError: nazwa 'niezdefiniowana' nie jest zdefiniowana
+NameError: nazwa 'const_test' nie jest zdefiniowana
+[3, 2, 1] ['a', 'bb', 'ccc'] 2 9
+[(0, 'a'), (1, 'b')] [(1, 'x'), (2, 'y')] [2, 3] [1, 2]
+2 4 3.14 7 (3, 2) 1024 1
+42 255 1.5 12 false 0xff 0b101 261 ł
+['a', 'b', '', 'c'] ['x', 'y'] 1-2 aBc true
+2 + 3 =    5 2 żół ace [3, 4]
+3 -4 1 2 1024 1024 0.5 -4 512 2.5 1e+20 0.30000000000000004 true true
+[0, 1, 2, 3, 4, 5, 6] 7 2 true true
+{'y': 2, 'z': 3} 0 ['x', 'y', 'z'] 1 true 2
+set{1, 2, 3, 9} set{2, 3} set{2, 3} true
+true true true true
+   12,345.68|25.000000%|0xff|  tekst   |-5|***3
+"a'b" [1, 'x', none, true] (1,) ()
+[exit 3]

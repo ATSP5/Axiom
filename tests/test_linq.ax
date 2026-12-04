@@ -1,0 +1,89 @@
+import math;
+import pomoc;
+from pomoc import podwoj as p2;
+import narzedzia.tekst;
+from narzedzia.tekst import odwroc;
+print(math.sqrt(16), math.pi, pomoc.STALA, p2(21), narzedzia.tekst.odwroc("abc"), odwroc("kajak"));
+
+class Osoba {
+    con(imie: str, nazwisko: str, miasto: str, wiek: i32) {
+        this.imie = imie; this.nazwisko = nazwisko; this.miasto = miasto; this.wiek = wiek;
+    }
+}
+osoby = [
+    Osoba("Anna", "Nowak", "Kraków", 34),
+    Osoba("Jan", "Kowalski", "Warszawa", 17),
+    Osoba("Piotr", "Nowak", "Kraków", 45),
+    Osoba("Ewa", "Zając", "Gdańsk", 29),
+    Osoba("Kasia", "Wiśniewska", "Warszawa", 52),
+    Osoba("Ola", "Lis", "Kraków", 12),
+];
+
+dorosli = from o in osoby
+          where o.wiek >= 18
+          orderby o.nazwisko, o.imie desc
+          select f"{o.imie} {o.nazwisko}";
+print(dorosli.to_list());
+
+print(osoby.where(_.wiek >= 18).order_by(_.nazwisko).then_by_desc(_.imie).select(f"{_.imie} {_.nazwisko}").to_list());
+
+rek = from o in osoby where o.wiek > 40 select (o.imie, o.wiek);
+for r in rek { print(r.imie, r.wiek, r); }
+
+miasta = from o in osoby
+         group o by o.miasto into g
+         let srednia = g.average(_.wiek)
+         where g.count() >= 2
+         orderby srednia desc
+         select (miasto = g.key, srednia, liczba = g.count());
+for m in miasta { print(f"{m.miasto}: {m.srednia:.1f} ({m.liczba})"); }
+
+zamowienia = [(klient_id = 1, kwota = 1500), (klient_id = 2, kwota = 300), (klient_id = 1, kwota = 2500), (klient_id = 3, kwota = 5000)];
+klienci = [(id = 1, nazwa = "ACME"), (id = 2, nazwa = "Foo"), (id = 4, nazwa = "Pusty")];
+raport = from z in zamowienia
+         join k in klienci on z.klient_id equals k.id
+         where z.kwota > 1000
+         orderby z.kwota desc
+         select (klient = k.nazwa, kwota = z.kwota);
+print(raport.to_list());
+wszyscy = from k in klienci
+          join z in zamowienia on k.id equals z.klient_id into zam
+          select (k.nazwa, liczba = zam.count(), suma = zam.sum(_.kwota));
+print(wszyscy.to_list());
+
+pary = from a in 1 to 20
+       from b in a to 20
+       let c = math.isqrt(a*a + b*b)
+       where c <= 20 and c*c == a*a + b*b
+       select (a, b, c);
+print(pary.to_list());
+
+print((from x in [3,1,2,3,1] distinct select x).to_list(), (from x in 1 to 10 take 3 select x).to_list());
+
+lic = [5, 3, 8, 1, 9, 2];
+print(lic.sum(), lic.min(), lic.max(), lic.average(), lic.count(_ > 3), lic.count(3), lic.any(_ > 8), lic.all(_ > 0));
+print(lic.where(_ % 2 == 1).to_list(), lic.order_by_desc(_).take(3).to_list(), lic.skip(4).to_list());
+print(lic.aggregate(lambda a, b => a * b), lic.aggregate(100, lambda a, b => a - b));
+print(osoby.max_by(_.wiek).imie, osoby.min_by(_.wiek).imie, osoby.first(_.wiek > 40).imie, osoby.first_or(none, _.wiek > 99));
+print(osoby.group_by(_.miasto).select((m = _.key, n = _.count())).to_list());
+print(osoby.to_dict(_.imie, _.wiek));
+print(osoby.select(_.miasto).distinct().to_list(), [1,2,3].zip(["a","b","c"]).to_list());
+print([1,2,3,4,5,6,7].chunk(3).to_list(), [[1,2],[3],[4,5]].flatten().to_list(), "abc".select(_.upper()).to_list());
+print([1,2,3].union([3,4]).to_list(), [1,2,3].intersect([2,3,4]).to_list(), [1,2,3].difference([2]).to_list());
+q = osoby.where(_.wiek > 30);
+print(q);
+
+# równolegle
+ciezkie = parallel from o in osoby
+          where o.wiek % 7 != 0
+          select o.imie;
+print(sorted(ciezkie));
+print(osoby.par(threads = 4).count(lambda o => o.wiek > 20), osoby.par().select(_.wiek).sum());
+try {
+    print(osoby.par().take(2).to_list());
+} except QueryOrderError as e {
+    print("QueryOrderError:", e);
+}
+print(osoby.par(ordered = true).take(2).select(_.imie).to_list());
+wyn = parallel(threads = 8, ordered = true) from p in osoby where p.wiek > 20 select p.imie;
+print(wyn.to_list());

@@ -1,0 +1,2 @@
+STALA = 42;
+fun podwoj(x) { return x * 2; }

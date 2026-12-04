@@ -1,0 +1,59 @@
+# Biblioteka standardowa: json, re, datetime, base64, hashlib, statistics, csv, itertools, functools, os.path.
+import json; import re; import base64; import hashlib; import statistics; import csv; import itertools; import functools;
+from datetime import datetime, date, timedelta;
+import os;
+
+# json
+d = json.loads('{"imię": "Ewa", "wiek": 30, "tagi": ["a", "b"], "ok": true, "x": null, "f": 1.5e2}');
+print(d, d["imię"], type(d["f"]));
+print(json.dumps(d), json.dumps([1, "ą", none, false], ensure_ascii = true));
+print(json.dumps({"b": 1, "a": [1, 2]}, indent = 2, sort_keys = true));
+struct Punkt { x: int; y: int; }
+print(json.dumps({"p": Punkt(1, 2)}));
+try { json.loads('{"a": }'); } except ValueError as e { print("ValueError:", e); }
+
+# re
+m = re.search(r"(\d+)-(\d+)", "tel: 123-456 i 789-000");
+print(m.group(), m.group(1), m.groups(), m.span(), m.start(2), m[2]);
+print(re.findall(r"\d+", "a1b22c333"), re.findall(r"(\w)(\d)", "a1 b2"));
+print(re.sub(r"(\w+)@(\w+)", r"\2 at \1", "jan@poczta ewa@dom"), re.sub(r"\d", x => str(int(x.group()) * 2), "a1b2"));
+print(re.split(r"[,;]\s*", "a, b;c"), re.match(r"ab", "xab"), re.fullmatch(r"\w+", "abc") is not none);
+p = re.compile(r"(?P<rok>\d{4})-(?P<mies>\d\d)", re.I);
+mm = p.search("data 2026-11");
+print(mm.group("rok"), mm.groupdict(), p.sub(r"\g<mies>/\g<rok>", "2026-11"), re.escape("a.b*c"));
+print(re.findall(r"^\w", "ab\ncd", re.M), re.search(r"a.c", "a\nc", re.S) is not none);
+
+# datetime
+t = datetime(2026, 11, 16, 14, 5, 30);
+print(t, repr(t), t.isoformat(), t.weekday(), t.strftime("%A %d %B %Y, %H:%M"), t.strftime("%A, %e %i %Y", lang = "pl"));
+u = t + timedelta(days = 20, hours = 12);
+print(u, u - t, (u - t).total_seconds(), t < u, date(2024, 2, 28) + timedelta(days = 1), date(2026, 1, 1) - date(2025, 1, 1));
+print(datetime.fromisoformat("2026-03-01T08:30:00"), date.fromisoformat("2026-12-24").strftime("%a", lang = "pl"), datetime.strptime("16.11.2026 10:00", "%d.%m.%Y %H:%M"));
+print(timedelta(hours = 36), timedelta(minutes = 90) * 2, timedelta(days = 1) / timedelta(hours = 6), type(datetime.now()).__name__);
+
+# base64, hashlib
+print(base64.b64encode(b"Axiom!"), base64.b64decode("QXhpb20h"), base64.b64encode("ą"));
+print(hashlib.md5(b"abc").hexdigest(), hashlib.sha1(b"abc").hexdigest());
+print(hashlib.sha256(b"abc").hexdigest());
+h = hashlib.sha256(); h.update(b"a"); h.update("bc"); print(h.hexdigest() == hashlib.sha256(b"abc").hexdigest());
+
+# statistics
+dane = [2, 4, 4, 4, 5, 5, 7, 9];
+print(statistics.mean(dane), statistics.median(dane), statistics.mode(dane), statistics.pstdev(dane), statistics.stdev([1, 2, 3, 4]));
+print(statistics.quantiles([1, 2, 3, 4, 5, 6, 7, 8]), statistics.correlation([1, 2, 3], [2, 4, 7]), statistics.linear_regression([1, 2, 3], [2, 4, 6]));
+
+# csv
+tekst = "imie,wiek\nEwa,30\n\"Kowalski, Jan\",\"4\"\"5\"\n";
+print(csv.reader(tekst), csv.DictReader(tekst));
+print(repr(csv.format([["a", "b,c"], [1, 'x"y']])));
+
+# itertools, functools
+print(itertools.product([1, 2], "ab"), itertools.combinations([1, 2, 3], 2), len(itertools.permutations(1 to 4)));
+print(itertools.accumulate([1, 2, 3, 4]), itertools.chain([1], (2, 3)), itertools.pairwise("abc"), itertools.groupby("aabbbc"));
+print(functools.reduce((a, b) => a * b, 1 to 5), functools.partial(max, 10)(3, 4));
+@functools.cache
+fun fib(n) { return n if n < 2 else fib(n - 1) + fib(n - 2); }
+print(fib(80));
+
+# os.path
+print(os.path.join("a", "b.txt").replace("\\", "/"), os.path.splitext("x/y.tar.gz"), os.path.basename("x/y.ax"), os.path.exists("test_stdlib.ax"));

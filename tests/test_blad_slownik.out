@@ -1,0 +1,2 @@
+test_blad_slownik.ax:1:5: błąd składni: '{}' w wyrażeniu jest niejednoznaczne: pusty słownik to '{:}', pusty zbiór to 'set{}'
+[exit 1]

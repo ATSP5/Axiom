@@ -1,0 +1,270 @@
+## Moduł `decimal` — liczby dziesiętne o dowolnej precyzji (finanse, rachunki bez błędów zaokrągleń binarnych).
+##
+## ```axiom
+## from decimal import Decimal, getcontext, ROUND_HALF_UP;
+## Decimal("0.1") + Decimal("0.2") == Decimal("0.3");     # true (dla float: false)
+## Decimal("2.675").quantize(Decimal("0.01"), rounding = ROUND_HALF_UP);   # Decimal('2.68')
+## getcontext().prec = 50; Decimal(1) / Decimal(7);
+## ```
+## Wartość to `znak * mantysa * 10^wykładnik` (mantysa: liczba całkowita dowolnej precyzji).
+
+const ROUND_HALF_EVEN = "ROUND_HALF_EVEN";
+const ROUND_HALF_UP = "ROUND_HALF_UP";
+const ROUND_HALF_DOWN = "ROUND_HALF_DOWN";
+const ROUND_DOWN = "ROUND_DOWN";
+const ROUND_UP = "ROUND_UP";
+const ROUND_FLOOR = "ROUND_FLOOR";
+const ROUND_CEILING = "ROUND_CEILING";
+
+class DecimalException(ArithmeticError) { }
+class InvalidOperation(DecimalException) { }
+
+## Kontekst obliczeń: precyzja (liczba cyfr znaczących wyniku dzielenia, sqrt...) i sposób zaokrąglania.
+class Context {
+    con(prec: int = 28, rounding: str = ROUND_HALF_EVEN) { this.prec = prec; this.rounding = rounding; }
+    met(str) __repr__() { return f"Context(prec={prec}, rounding={rounding})"; }
+}
+
+_kontekst = [Context()];
+
+## Bieżący kontekst (zmiana `getcontext().prec` działa globalnie).
+fun getcontext() { return _kontekst[0]; }
+fun setcontext(k) { _kontekst[0] = k; }
+
+## Dzieli całkowite `n` przez `10^k` (k > 0) z zaokrągleniem według trybu.
+fun(int) _zaokr(n: int, k: int, tryb: str) {
+    if k <= 0 { return n * 10 ^ (-k); }
+    p = 10 ^ k;
+    znak = -1 if n < 0 else 1;
+    a = abs(n);
+    q = a // p;
+    r = a - q * p;
+    if r == 0 { return znak * q; }
+    pol = r * 2;
+    gora = false;
+    if tryb == ROUND_HALF_EVEN { gora = pol > p or (pol == p and q % 2 == 1); }
+    elif tryb == ROUND_HALF_UP { gora = pol >= p; }
+    elif tryb == ROUND_HALF_DOWN { gora = pol > p; }
+    elif tryb == ROUND_DOWN { gora = false; }
+    elif tryb == ROUND_UP { gora = true; }
+    elif tryb == ROUND_FLOOR { gora = znak < 0; }
+    elif tryb == ROUND_CEILING { gora = znak > 0; }
+    else { raise ValueError(f"nieznany tryb zaokrąglania: {tryb}"); }
+    return znak * (q + 1 if gora else q);
+}
+
+fun(int) _cyfry(n: int) { return len(str(abs(n))); }
+
+class Decimal {
+    ## `Decimal("12.50")`, `Decimal("-1.5e-3")`, `Decimal(7)`, `Decimal(0.1)` (dokładna wartość float), `Decimal((znak, cyfry, wykładnik))`.
+    con(wartosc = 0) {
+        if isinstance(wartosc, Decimal) { this._m = wartosc._m; this._e = wartosc._e; return; }
+        if isinstance(wartosc, bool) { wartosc = int(wartosc); }
+        if isinstance(wartosc, int) { this._m = wartosc; this._e = 0; return; }
+        if isinstance(wartosc, float) {
+            if wartosc != wartosc or wartosc in (float("inf"), float("-inf")) { raise InvalidOperation("Decimal: NaN i nieskończoność nie są obsługiwane"); }
+            # dokładne rozwinięcie dziesiętne liczby binarnej: m / 2^k == m * 5^k / 10^k
+            m = wartosc; k = 0;
+            while m != int(m) { m = m * 2; k = k + 1; }
+            this._m = int(m) * 5 ^ k; this._e = -k;
+            return;
+        }
+        if isinstance(wartosc, tuple) {
+            (znak, cyfry, wyk) = wartosc;
+            this._m = int("".join([str(c) for c in cyfry]) or "0") * (-1 if znak else 1); this._e = wyk;
+            return;
+        }
+        if not isinstance(wartosc, str) { raise TypeError(f"Decimal: nie można przekształcić typu {type(wartosc).__name__}"); }
+        t = wartosc.strip().replace("_", "");
+        if t == "" { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+        wyk = 0;
+        mala = t.lower();
+        if "e" in mala {
+            i = mala.index("e");
+            try { wyk = int(t[i + 1:]); } except ValueError { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+            t = t[:i];
+        }
+        znak = 1;
+        if t.startswith("-") { znak = -1; t = t[1:]; } elif t.startswith("+") { t = t[1:]; }
+        if "." in t {
+            (c, u) = t.split(".", 1);
+            t = c + u;
+            wyk = wyk - len(u);
+        }
+        if t == "" or not t.isdigit() { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+        this._m = znak * int(t);
+        this._e = wyk;
+    }
+
+    fun _u(x) {
+        if isinstance(x, Decimal) { return x; }
+        if isinstance(x, (int, bool)) { return Decimal(x); }
+        if isinstance(x, float) { raise TypeError("nie można łączyć Decimal z float w działaniach — użyj Decimal(str(x)) albo Decimal(x)"); }
+        raise TypeError(f"nieobsługiwany typ dla Decimal: {type(x).__name__}");
+    }
+    fun _z(m: int, e: int) { d = Decimal(0); d._m = m; d._e = e; return d; }
+
+    ## Zaokrągla do `prec` cyfr znaczących (wynik działań, jak w Pythonie).
+    met _do_prec(prec: int? = none) {
+        k = getcontext();
+        p = prec ?? k.prec;
+        n = _cyfry(_m);
+        if n <= p { return this; }
+        m = _zaokr(_m, n - p, k.rounding);
+        e = _e + n - p;
+        if _cyfry(m) > p { m = m // 10; e = e + 1; }
+        return Decimal._z(m, e);
+    }
+
+    met __add__(o) {
+        o = Decimal._u(o);
+        e = min(_e, o._e);
+        return Decimal._z(_m * 10 ^ (_e - e) + o._m * 10 ^ (o._e - e), e)._do_prec();
+    }
+    met __radd__(o) { return this + o; }
+    met __sub__(o) { return this + (-Decimal._u(o)); }
+    met __rsub__(o) { return Decimal._u(o) - this; }
+    met __mul__(o) { o = Decimal._u(o); return Decimal._z(_m * o._m, _e + o._e)._do_prec(); }
+    met __rmul__(o) { return this * o; }
+    met __truediv__(o) {
+        o = Decimal._u(o);
+        if o._m == 0 { raise ZeroDivisionError("dzielenie Decimal przez zero"); }
+        if _m == 0 { return Decimal._z(0, _e - o._e); }
+        p = getcontext().prec;
+        # dzielenie dokładne, gdy możliwe (wynik o najmniejszym wykładniku "idealnym": _e - o._e)
+        przes = max(0, p + _cyfry(o._m) - _cyfry(_m) + 1);
+        licz = abs(_m) * 10 ^ przes;
+        q = licz // abs(o._m);
+        r = licz - q * abs(o._m);
+        if (_m < 0) != (o._m < 0) { q = -q; }
+        e = _e - o._e - przes;
+        if r == 0 {
+            # usuń zbędne zera, ale nie poniżej wykładnika idealnego
+            idealny = _e - o._e;
+            while e < idealny and q % 10 == 0 { q = q // 10; e = e + 1; }
+            return Decimal._z(q, e)._do_prec();
+        }
+        # niedokładny: dodatkowa cyfra "lepka" zapewnia poprawne zaokrąglenie
+        q = q * 10 + (1 if q >= 0 else -1);
+        return Decimal._z(q, e - 1)._do_prec();
+    }
+    met __rtruediv__(o) { return Decimal._u(o) / this; }
+    met __floordiv__(o) {
+        o = Decimal._u(o);
+        if o._m == 0 { raise ZeroDivisionError("dzielenie Decimal przez zero"); }
+        e = min(_e, o._e);
+        a = _m * 10 ^ (_e - e); b = o._m * 10 ^ (o._e - e);
+        q = abs(a) // abs(b);
+        return Decimal(q if (a < 0) == (b < 0) else -q);   # jak w Pythonie: obcięcie w stronę zera
+    }
+    met __mod__(o) { o = Decimal._u(o); return this - o * (this // o); }
+    met __pow__(n) {
+        if not isinstance(n, int) { raise TypeError("Decimal ** n: obsługiwane są tylko wykładniki całkowite"); }
+        if n >= 0 { return Decimal._z(_m ^ n, _e * n)._do_prec(); }
+        return Decimal(1) / Decimal._z(_m ^ (-n), _e * (-n));
+    }
+    met __neg__() { return Decimal._z(-_m, _e); }
+    met __pos__() { return this; }
+    met __abs__() { return Decimal._z(abs(_m), _e); }
+
+    met(int) _cmp(o) {
+        o = Decimal._u(o);
+        e = min(_e, o._e);
+        a = _m * 10 ^ (_e - e); b = o._m * 10 ^ (o._e - e);
+        return -1 if a < b else (1 if a > b else 0);
+    }
+    met(bool) __eq__(o) {
+        if isinstance(o, float) { return float(this) == o; }
+        if not isinstance(o, (Decimal, int)) { return false; }
+        return _cmp(o) == 0;
+    }
+    met(bool) __lt__(o) { return _cmp(o) < 0; }
+    met(bool) __le__(o) { return _cmp(o) <= 0; }
+    met(bool) __gt__(o) { return _cmp(o) > 0; }
+    met(bool) __ge__(o) { return _cmp(o) >= 0; }
+    met __hash__() { n = normalize(); return hash(n._m * 10 ^ n._e) if n._e >= 0 else hash((n._m, n._e)); }
+    met(bool) __bool__() { return _m != 0; }
+    met(float) __float__() { return float(str(this)); }
+    met(int) __int__() {
+        if _e >= 0 { return _m * 10 ^ _e; }
+        q = abs(_m) // 10 ^ (-_e);
+        return q if _m >= 0 else -q;
+    }
+
+    ## Zaokrągla do wykładnika `wzor` (np. `Decimal("0.01")` — dwa miejsca po przecinku).
+    met quantize(wzor, rounding: str? = none) {
+        wzor = Decimal._u(wzor);
+        tryb = rounding ?? getcontext().rounding;
+        if wzor._e >= _e { return Decimal._z(_zaokr(_m, wzor._e - _e, tryb), wzor._e); }
+        return Decimal._z(_m * 10 ^ (_e - wzor._e), wzor._e);
+    }
+    ## Usuwa końcowe zera: `Decimal("1.500").normalize()` == `Decimal("1.5")`.
+    met normalize() {
+        if _m == 0 { return Decimal._z(0, 0); }
+        (m, e) = (_m, _e);
+        while m % 10 == 0 { m = m // 10; e = e + 1; }
+        return Decimal._z(m, e);
+    }
+    ## Pierwiastek kwadratowy z dokładnością `getcontext().prec` cyfr.
+    met sqrt() {
+        if _m < 0 { raise InvalidOperation("sqrt z liczby ujemnej"); }
+        if _m == 0 { return Decimal._z(0, _e // 2); }
+        p = getcontext().prec + 2;
+        (m, e) = (_m, _e);
+        if e % 2 != 0 { m = m * 10; e = e - 1; }
+        przes = max(0, p - _cyfry(m) // 2 + 1);
+        n = m * 10 ^ (2 * przes);
+        # pierwiastek całkowity metodą Newtona
+        x = 10 ^ ((_cyfry(n) + 1) // 2);
+        while true { y = (x + n // x) // 2; if y >= x { break; } x = y; }
+        wyk = e // 2 - przes;
+        if x * x == n { return Decimal._z(x, wyk).normalize()._do_prec(p - 2); }
+        return Decimal._z(x * 10 + 1, wyk - 1)._do_prec(p - 2);   # cyfra "lepka" dla poprawnego zaokrąglenia
+    }
+    met as_tuple() { return (1 if _m < 0 else 0, tuple([int(c) for c in str(abs(_m))]), _e); }
+    met(bool) is_zero() { return _m == 0; }
+    met(bool) is_signed() { return _m < 0; }
+    met(int) adjusted() { return _e + _cyfry(_m) - 1; }
+
+    met(str) __str__() {
+        s = str(abs(_m));
+        znak = "-" if _m < 0 else "";
+        if _e == 0 { return znak + s; }
+        adj = _e + len(s) - 1;
+        if _e > 0 or adj < -6 {   # zapis naukowy (jak w Pythonie)
+            mant = s[0] + ("." + s[1:] if len(s) > 1 else "");
+            return znak + mant + "E" + ("+" if adj >= 0 else "") + str(adj);
+        }
+        k = -_e;
+        if len(s) <= k { s = "0" * (k - len(s) + 1) + s; }
+        return znak + s[:len(s) - k] + "." + s[len(s) - k:];
+    }
+    met(str) __repr__() { return f"Decimal('{this}')"; }
+    met(str) __format__(spec: str) {
+        if spec.endswith("f") {
+            miejsca = int(spec[spec.index(".") + 1:len(spec) - 1]) if "." in spec else 6;
+            return str(quantize(Decimal._z(1, -miejsca), ROUND_HALF_EVEN));
+        }
+        return format(str(this), spec);
+    }
+}
+
+test "Decimal: podstawy" {
+    assert(Decimal("0.1") + Decimal("0.2") == Decimal("0.3") and str(Decimal("1.10") + Decimal("2.205")) == "3.305");
+    assert(str(Decimal("12.50") * 3) == "37.50" and str(Decimal("-1.5e-3")) == "-0.0015" and str(Decimal("1e3")) == "1E+3");
+    assert(str(Decimal(1) / Decimal(8)) == "0.125" and str(Decimal(1) / Decimal(3)) == "0." + "3" * 28);
+    assert(str(Decimal(2) / Decimal(3)) == "0." + "6" * 27 + "7" and str(Decimal(6) / Decimal(2)) == "3" and str(Decimal("6.0") / 2) == "3.0");
+    assert(Decimal(0.1) != Decimal("0.1") and str(Decimal(0.5)) == "0.5" and int(Decimal("-7.9")) == -7 and float(Decimal("2.5")) == 2.5);
+    assert(Decimal("1.5") < 2 and Decimal(3) > Decimal("2.99") and -Decimal("1") == Decimal(-1) and abs(Decimal("-2")) == 2);
+    assert(str(Decimal(7) // Decimal(2)) == "3" and str(Decimal(-7) // 2) == "-3" and str(Decimal(7) % 2) == "1");
+}
+test "Decimal: zaokrąglanie" {
+    assert(str(Decimal("2.675").quantize(Decimal("0.01"), rounding = ROUND_HALF_UP)) == "2.68");
+    assert(str(Decimal("2.665").quantize(Decimal("0.01"))) == "2.66" and str(Decimal("2.675").quantize(Decimal("0.01"))) == "2.68");
+    assert(str(Decimal("-2.5").quantize(Decimal(1), rounding = ROUND_FLOOR)) == "-3" and str(Decimal("7").quantize(Decimal("0.00"))) == "7.00");
+    assert(str(Decimal("1.500").normalize()) == "1.5" and str(Decimal(2).sqrt())[:12] == "1.4142135623" and str(Decimal(16).sqrt()) == "4");
+    assert(f"{Decimal('3.14159'):.2f}" == "3.14" and {Decimal("1.0"): "a"}[Decimal("1.00")] == "a" and sum([Decimal("0.1")] * 10, Decimal(0)) == 1);
+    k = getcontext(); stara = k.prec; k.prec = 5;
+    assert(str(Decimal(1) / Decimal(7)) == "0.14286");
+    k.prec = stara;
+}

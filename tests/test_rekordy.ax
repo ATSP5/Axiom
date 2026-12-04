@@ -1,0 +1,16 @@
+record Punkt(x: f64, y: f64 = 0.0);
+record Osoba(imie: str, wiek: int) {
+    met(str) opis() { return f"{imie} ({wiek})"; }
+}
+record Para<K, V>(klucz: K, wartosc: V);
+p = Punkt(1.0, 2.0);
+q = p with { y = 5.0 };
+print(p, q, p == Punkt(1.0, 2.0), p == q, Punkt(3.0));
+try { p.x = 9.0; } except Exception as e { print(type(e).__name__, e); }
+o = Osoba("Ewa", 30); print(o.opis(), (o with { wiek = 31 }).opis(), o.wiek);
+print(Para("a", 1), type(Para("a", 1)));
+try { r = p with { z = 1.0 }; } except AttributeError as e { print(e); }
+d = {"a": 1, "b": 2}; print(d with { b = 3, c = 4 }, d);
+class K { con(v) { this.v = v; } } k = K(1); k2 = k with { v = 2 }; print(k.v, k2.v);
+pts = [Punkt(i, i) for i in 0 to 2]; print(pts);
+m = match p { case Punkt(x = 1.0, y = yy) => yy, case _ => -1.0 }; print("match", m);

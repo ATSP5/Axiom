@@ -1,0 +1,18 @@
+0 1 2 <class 'generator'>
+utworzony (nic nie policzono)
+  licze 1
+dostałem 1
+  licze 2
+dostałem 4
+  licze 3
+po break: 9 koniec
+  licze 3
+[1, 2, 9, 10]
+start echo a echo b
+1
+ValueError: w generatorze
+StopIteration
+218922995834555169026
+[1, 2, 3, 4]
+499500 [998, 999]
+[exit 0]

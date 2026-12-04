@@ -1,0 +1,219 @@
+(* ============================================================
+   Axiom — gramatyka (EBNF, wersja robocza 0.1)
+   Bloki wyznaczane przez { }, instrukcje proste kończy ';' (jak w C#).
+   Wcięcia i nowe linie nie mają znaczenia (nowa linia = biały znak).
+   Średnik można pominąć tylko przed '}' (oraz po ostatniej instrukcji
+   w konsoli REPL).
+   ============================================================ *)
+
+program        = { ";" } , { statement , { ";" } } , EOF ;
+
+block          = "{" , { ";" } , { statement , { ";" } } , "}" ;
+
+(* ---------- instrukcje ---------- *)
+statement      = compound_stmt | simple_stmt , ( ";" | (* przed "}" *) ) ;
+
+simple_stmt    = expr_stmt | assign_stmt | decl_stmt | const_stmt
+               | "return" , [ expr_list ]
+               | "raise" , [ expr , [ "from" , expr ] ]
+               | "break" , [ IDENT ] | "continue" , [ IDENT ] | "pass"
+               | "global" , ident_list | "nonlocal" , ident_list
+               | "defer" , expr
+               | import_stmt | type_alias ;
+
+expr_stmt      = expr_list ;
+assign_stmt    = target_list , ( "=" | aug_op ) , expr_list ;
+decl_stmt      = IDENT , ":" , type , [ "=" , expr ] ;
+const_stmt     = "const" , IDENT , [ ":" , type ] , "=" , expr ;
+aug_op         = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^=" | "**=" | "@="   (* ^= i **= : potęga *)
+               | "&=" | "|=" | "<<=" | ">>=" ;
+type_alias     = "type" , IDENT , [ type_params ] , "=" , type ;
+
+import_stmt    = "import" , dotted_name , [ "as" , IDENT ]
+               | "import" , ( "c" | "py" ) , STRING , "as" , IDENT
+               | "from" , rel_name , "import" , ( "*" | import_list ) ;
+import_list    = import_item , { "," , import_item } | "(" , import_item , { "," , import_item } , [ "," ] , ")" ;
+import_item    = IDENT , [ "as" , IDENT ] ;
+rel_name       = { "." } , [ dotted_name ] ;
+dotted_name    = IDENT , { "." , IDENT } ;
+
+compound_stmt  = if_stmt | while_stmt | for_stmt | try_stmt | with_stmt
+               | match_stmt | func_def | class_def | struct_def | enum_def
+               | interface_def | extern_block | unsafe_block | test_block | block ;
+
+if_stmt        = "if" , cond_expr , block ,
+                 { "elif" , cond_expr , block } ,
+                 [ "else" , block ] ;
+
+while_stmt     = [ IDENT , ":" ] , "while" , cond_expr , block , [ "else" , block ] ;
+
+for_stmt       = [ IDENT , ":" ] , [ "parallel" ] , [ "async" ] ,
+                 "for" , target_list , "in" , cond_expr ,
+                 [ "reduce" , "(" , reduce_op , ":" , ident_list , ")" ] ,
+                 block , [ "else" , block ] ;
+reduce_op      = "+" | "*" | "min" | "max" | "&" | "|" | "xor" | "and" | "or" ;
+
+try_stmt       = "try" , block ,
+                 ( { except_clause }- , [ "else" , block ] , [ "finally" , block ]
+                 | "finally" , block ) ;
+except_clause  = "except" , [ "*" ] , [ expr , [ "as" , IDENT ] ] , block ;
+
+with_stmt      = [ "async" ] , "with" , with_item , { "," , with_item } , block ;
+with_item      = cond_expr , [ "as" , target ] ;
+
+match_stmt     = "match" , cond_expr , "{" , { case_clause , [ "," | ";" ] } , "}" ;
+case_clause    = "case" , pattern , [ "if" , expr ] , "=>" , ( block | expr ) ;
+
+unsafe_block   = "unsafe" , block ;
+
+(* ---------- deklaracje ---------- *)
+decorator      = "@" , dotted_name , [ "(" , [ arg_list ] , ")" ] ;
+
+(* fun  = funkcja (w ciele klasy: statyczna, bez this)
+   met  = metoda, niejawny parametr this (tylko w ciele klasy)
+   con  = konstruktor, niejawny parametr this (tylko w ciele klasy)
+   Typ zwracany w nawiasie po słowie kluczowym: fun(i32) f(), met(str) m(). *)
+func_def       = { decorator } , [ "pub" ] , [ "unsafe" ] , [ "async" ] ,
+                 ( ( "fun" | "met" ) , [ "(" , type , ")" ] , IDENT , [ type_params ]
+                 | "con" ) ,
+                 "(" , [ param_list ] , ")" , [ where_clause ] ,
+                 ( block | (* w interfejsie / extern *) ";" ) ;
+param_list     = param , { "," , param } , [ "," ] ;
+param          = IDENT , [ ":" , type ] , [ "=" , expr ]
+               | "*" , [ IDENT , [ ":" , type ] ]
+               | "**" , IDENT , [ ":" , type ]
+               | "/" ;
+type_params    = "<" , type_param , { "," , type_param } , ">"     (* class Box<T>, fun f<T: Ograniczenie> *)
+               | "[" , type_param , { "," , type_param } , "]" ;   (* zapis zgodny wstecz *)
+type_param     = IDENT , [ ":" , constraint ] ;
+constraint     = type , { "+" , type } ;                          (* T: A + B *)
+where_clause   = "where" , IDENT , ":" , constraint , { "," , IDENT , ":" , constraint } ;
+
+class_def      = { decorator } , "class" , IDENT , [ type_params ] ,
+                 [ "(" , [ arg_list ] , ")" ] , [ where_clause ] , class_body ;
+struct_def     = { decorator } , "struct" , IDENT , [ type_params ] , [ where_clause ] , class_body ;
+interface_def  = "interface" , IDENT , [ type_params ] , [ where_clause ] , class_body ;
+class_body     = "{" , { ";" } , { member , { ";" } } , "}" ;
+member         = { modifier } , ( decl_stmt , ";" | IDENT , "=" , expr , ";" | func_def | prop_def )
+               | const_stmt , ";" | "pass" , ";" ;
+modifier       = "public" | "protected" | "private" | "static" | "readonly" ;   (* słowa kontekstowe *)
+prop_def       = "prop" , IDENT , [ ":" , type ] ,
+                 ( "=>" , expr , ";"                                            (* tylko get *)
+                 | "{" , { accessor } , "}" , [ "=" , expr , ";" ] ) ;          (* = tylko dla { get; set; } *)
+accessor       = [ "private" | "protected" ] , ( "get" | "set" ) , ( ";" | block | "=>" , expr , ";" ) ;
+
+test_block     = "test" , STRING , block ;                        (* uruchamiany przez axiom test *)
+
+enum_def       = "enum" , IDENT , [ type_params ] , "{" ,
+                 [ variant , { [ "," ] , variant } , [ "," ] ] , { func_def } , "}" ;
+variant        = IDENT , [ "(" , type_list , ")" ] , [ "=" , expr ] ;
+
+extern_block   = "extern" , STRING , [ "from" , STRING ] , "{" ,
+                 { func_def | struct_def | decl_stmt , ";" } , "}" ;
+
+(* ---------- typy ---------- *)
+type           = union_type ;
+union_type     = opt_type , { "|" , opt_type } ;
+opt_type       = base_type , [ "?" ] ;
+base_type      = dotted_name , [ type_args ]
+               | "fn" , "(" , [ type_list ] , ")" , "->" , type
+               | "(" , type , ")" ;
+type_args      = "[" , type_arg , { "," , type_arg } , "]"
+               | "<" , type_arg , { "," , type_arg } , ">" ;   (* tensor<f32, 1024, ?> *)
+type_arg       = type | INT | "?" | IDENT ;
+type_list      = type , { "," , type } ;
+
+(* ---------- wyrażenia ----------
+   cond_expr = wyrażenie, w którym '{' na najwyższym poziomie NIE
+   rozpoczyna literału słownika (kończy nagłówek i otwiera blok).
+   Słownik w warunku trzeba ująć w ( ). *)
+cond_expr      = expr ;   (* z ograniczeniem opisanym wyżej *)
+
+expr_list      = expr , { "," , expr } , [ "," ] ;
+expr           = lambda_expr | short_lambda | query_expr | ternary ;
+lambda_expr    = "lambda" , ( IDENT | "(" , [ param_list ] , ")" ) ,
+                 [ "->" , type ] , ( "=>" , expr | block ) ;
+short_lambda   = ( IDENT | "(" , [ param_list ] , ")" ) , "=>" , ( block | expr ) ;   (* jak w C# *)
+ternary        = if_expr | match_expr | coalesce , [ "if" , coalesce , "else" , expr ] ;
+if_expr        = "if" , cond_expr , block , { "elif" , cond_expr , block } , "else" , block ;
+match_expr     = match_stmt ;
+coalesce       = or_expr , { "??" , or_expr } ;
+or_expr        = and_expr , { "or" , and_expr } ;
+and_expr       = not_expr , { "and" , not_expr } ;
+not_expr       = "not" , not_expr | comparison ;
+comparison     = bit_or , { comp_op , bit_or } ;
+comp_op        = "==" | "!=" | "<" | ">" | "<=" | ">=" | "in" | "not" , "in" | "is" | "is" , "not" ;
+bit_or         = bit_xor , { "|" , bit_xor } ;
+bit_xor        = bit_and , { "xor" , bit_and } ;
+bit_and        = shift , { "&" , shift } ;
+shift          = range_expr , { ( "<<" | ">>" ) , range_expr } ;
+range_expr     = arith , [ "to" , arith , [ "step" , arith ] ] ;   (* 1 to 10: domknięty; to, step: słowa kontekstowe *)
+arith          = term , { ( "+" | "-" ) , term } ;
+term           = unary , { ( "*" | "@" | "/" | "//" | "%" ) , unary } ;
+unary          = ( "+" | "-" | "~" ) , unary | power ;
+power          = await_expr , [ ( "^" | "**" ) , unary ] ;          (* potęga, prawostronnie łączna *)
+await_expr     = [ "await" ] , postfix | "spawn" , postfix ;
+postfix        = atom , { call | index | attr | type_args_expr } ;
+(* Box<int>(5), List<str>(), maks<f64>(a, b), obj.map<str>(f), isinstance(x, List<int>):
+   '<' bez spacji przed nim, za '>' jeden z: ( ) , . ; ] } ?. is in and or if else not *)
+type_args_expr = "<" , type , { "," , type } , ">" ;
+call           = "(" , [ arg_list ] , ")" ;
+index          = "[" , slice , { "," , slice } , "]" ;
+slice          = [ expr ] , ":" , [ expr ] , [ ":" , [ expr ] ] | expr ;
+attr           = ( "." | "?." ) , IDENT ;
+arg_list       = arg , { "," , arg } , [ "," ] ;
+arg            = expr | IDENT , "=" , expr | "*" , expr | "**" , expr ;
+
+atom           = IDENT | INT | FLOAT | IMAG | STRING | FSTRING | BYTES   (* IMAG: 4i, 2.5j; FSTRING: f"..." lub $"..." *)
+               | "true" | "false" | "none" | "..." | "this"   (* this: tylko w met / con *)
+               | "(" , [ expr_list | expr , comp_for ] , ")"
+               | "(" , IDENT , ":=" , expr , ")"
+               | "[" , [ expr_list | expr , comp_for ] , "]"
+               | named_tuple | dict_lit | set_lit | block_expr | placeholder ;
+dict_lit       = "{" , ":" , "}"
+               | "{" , kv , ( { "," , kv } , [ "," ] | comp_for ) , "}" ;
+kv             = expr , ":" , expr | "**" , expr ;
+set_lit        = "set" , "{" , [ expr_list | expr , comp_for ] , "}" ;
+block_expr     = "do" , block ;     (* blok jako wyrażenie *)
+named_tuple    = "(" , named_item , { "," , named_item } , [ "," ] , ")" ;   (* min. jeden element nazwany *)
+named_item     = IDENT , "=" , expr | expr ;
+placeholder    = "_" ;   (* w argumencie wywołania: skrót lambdy jednoargumentowej, patrz spec 14.5 *)     (* blok jako wyrażenie: x = do { a = f(); a * 2 } *)
+comp_for       = { [ "async" ] , "for" , target_list , "in" , or_expr , { "if" , or_expr } }- ;
+
+target_list    = target , { "," , target } , [ "," ] ;
+target         = [ "*" ] , postfix | "(" , target_list , ")" ;
+
+(* ---------- zapytania (LINQ) ----------
+   Słowa where/select/orderby/join/on/equals/into/group/let/asc/desc/
+   take/skip/distinct są kontekstowe. 'from' na początku instrukcji:
+   jeśli po IDENT następuje 'in' lub ':' -> zapytanie, inaczej import.
+   Zapytanie kończy się po select/group (lub kontynuacji into);
+   instrukcję z zapytaniem zamyka ';'. *)
+query_expr     = [ "async" ] , [ parallel_spec ] , from_clause , query_body ;
+parallel_spec  = "parallel" , [ "(" , [ arg_list ] , ")" ] ;
+query_body     = { query_clause } , final_clause , [ "into" , IDENT , query_body ] ;
+from_clause    = "from" , IDENT , [ ":" , type ] , "in" , or_expr ;
+query_clause   = from_clause
+               | "where" , or_expr
+               | "let" , IDENT , "=" , or_expr
+               | "join" , IDENT , [ ":" , type ] , "in" , or_expr ,
+                 "on" , or_expr , "equals" , or_expr , [ "into" , IDENT ]
+               | "orderby" , ordering , { "," , ordering }
+               | "distinct" , [ "by" , or_expr ]
+               | ( "take" | "skip" ) , [ "while" ] , or_expr ;
+ordering       = or_expr , [ "asc" | "desc" ] ;
+final_clause   = "select" , expr
+               | "group" , or_expr , "by" , or_expr ;
+
+(* ---------- wzorce (match) ---------- *)
+pattern        = or_pattern , [ "as" , IDENT ] ;
+or_pattern     = closed_pattern , { "|" , closed_pattern } ;
+closed_pattern = literal , [ "to" , literal ] | "_" | IDENT | dotted_name , "(" , [ pattern_args ] , ")"
+               | "[" , [ pattern , { "," , pattern } ] , "]"
+               | "(" , pattern , { "," , pattern } , ")"
+               | "{" , [ literal , ":" , pattern , { "," , literal , ":" , pattern } ] , "}"
+               | "*" , IDENT ;
+pattern_args   = pattern_arg , { "," , pattern_arg } ;
+pattern_arg    = pattern | IDENT , "=" , pattern ;
+literal        = [ "-" ] , ( INT | FLOAT ) | STRING | "true" | "false" | "none" ;
+ident_list     = IDENT , { "," , IDENT } ;

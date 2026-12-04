@@ -1,0 +1,264 @@
+{
+    "repository": {
+        "operators": {
+            "name": "keyword.operator.axiom",
+            "match": "=>|->|\\?\\?|\\?\\.|:=|\\*\\*|//|<<|>>|\\.[*/^]|\\\\|[-+*/%@&|^~<>=!]=?"
+        },
+        "constants": {
+            "name": "constant.language.axiom",
+            "match": "\\b(true|false|none|True|False|None)\\b"
+        },
+        "query": {
+            "name": "keyword.control.query.axiom",
+            "match": "\\b(where|select|orderby|join|on|equals|into|group|by|let|asc|desc|take|skip|distinct)\\b(?!\\s*[=(])"
+        },
+        "escapes": {
+            "name": "constant.character.escape.axiom",
+            "match": "\\\\([nrt0\\\\'\"{}]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})"
+        },
+        "strings": {
+            "patterns": [
+                {
+                    "begin": "([rRfFbB]{0,2}|\\$)(\"\"\"|''')",
+                    "end": "\\2",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        },
+                        {
+                            "include": "#interp"
+                        }
+                    ],
+                    "name": "string.quoted.triple.axiom"
+                },
+                {
+                    "begin": "([rRfFbB]{0,2}|\\$)\"",
+                    "end": "\"",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        },
+                        {
+                            "include": "#interp"
+                        }
+                    ],
+                    "name": "string.quoted.double.axiom"
+                },
+                {
+                    "begin": "([rRfFbB]{0,2}|\\$)'",
+                    "end": "'",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        },
+                        {
+                            "include": "#interp"
+                        }
+                    ],
+                    "name": "string.quoted.single.axiom"
+                }
+            ]
+        },
+        "keywords": {
+            "patterns": [
+                {
+                    "name": "keyword.control.axiom",
+                    "match": "\\b(if|elif|else|while|for|in|break|continue|return|match|case|try|except|finally|raise|with|as|defer|yield|await|spawn|parallel|pass|do)\\b"
+                },
+                {
+                    "name": "keyword.other.axiom",
+                    "match": "\b(import|from|global|nonlocal|const|lambda|async|extern|unsafe|pub|type|static|private|protected|public|readonly|prop|where|test)\b"
+                },
+                {
+                    "name": "keyword.operator.logical.axiom",
+                    "match": "\\b(and|or|not|is|xor|to|step)\\b"
+                },
+                {
+                    "name": "storage.type.axiom",
+                    "match": "\\b(fun|met|con|class|struct|record|enum|interface)\\b"
+                },
+                {
+                    "name": "keyword.other.accessor.axiom",
+                    "match": "\b(get|set|value)\b(?=\\s*[{;=]|\\s*=>)"
+                }
+            ]
+        },
+        "comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.documentation.axiom",
+                    "match": "##.*$"
+                },
+                {
+                    "name": "comment.line.number-sign.axiom",
+                    "match": "#.*$"
+                },
+                {
+                    "begin": "/\\*",
+                    "end": "\\*/",
+                    "name": "comment.block.axiom"
+                }
+            ]
+        },
+        "decorators": {
+            "name": "entity.name.function.decorator.axiom",
+            "match": "@[A-Za-z_][A-Za-z0-9_.]*"
+        },
+        "numbers": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.hex.axiom",
+                    "match": "\\b0[xX][0-9a-fA-F_]+([iu](8|16|32|64))?\\b"
+                },
+                {
+                    "name": "constant.numeric.binary.axiom",
+                    "match": "\\b0[bB][01_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.octal.axiom",
+                    "match": "\\b0[oO][0-7_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.axiom",
+                    "match": "\b[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9]+)?([iu](8|16|32|64)|f(16|32|64)|bf16|[ij])?\b"
+                }
+            ]
+        },
+        "this": {
+            "name": "variable.language.this.axiom",
+            "match": "\\bthis\\b"
+        },
+        "interp": {
+            "begin": "\\{(?!\\{)",
+            "endCaptures": {
+                "0": {
+                    "name": "punctuation.section.interpolation.end.axiom"
+                }
+            },
+            "patterns": [
+                {
+                    "include": "$self"
+                }
+            ],
+            "name": "meta.interpolation.axiom",
+            "end": "\\}",
+            "beginCaptures": {
+                "0": {
+                    "name": "punctuation.section.interpolation.begin.axiom"
+                }
+            }
+        },
+        "calls": {
+            "name": "entity.name.function.call.axiom",
+            "match": "\\b[A-Za-z_\\p{L}][\\w\\p{L}]*(?=\\s*\\()"
+        },
+        "declarations": {
+            "patterns": [
+                {
+                    "captures": {
+                        "2": {
+                            "name": "support.type.axiom"
+                        },
+                        "1": {
+                            "name": "storage.type.function.axiom"
+                        },
+                        "3": {
+                            "name": "entity.name.function.axiom"
+                        }
+                    },
+                    "match": "\\b(fun|met)\\s*(?:\\(([^()]*)\\))?\\s*([A-Za-z_\\p{L}][\\w\\p{L}]*)"
+                },
+                {
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.function.axiom"
+                        }
+                    },
+                    "match": "\\b(con)\\s*(?=\\()"
+                },
+                {
+                    "captures": {
+                        "2": {
+                            "name": "entity.name.type.axiom"
+                        },
+                        "1": {
+                            "name": "storage.type.class.axiom"
+                        }
+                    },
+                    "match": "\\b(class|struct|record|enum|interface)\\s+([A-Za-z_\\p{L}][\\w\\p{L}]*)"
+                },
+                {
+                    "captures": {
+                        "2": {
+                            "name": "variable.other.property.axiom"
+                        },
+                        "1": {
+                            "name": "storage.type.property.axiom"
+                        }
+                    },
+                    "match": "\b(prop)\\s+([A-Za-z_\\p{L}][\\w\\p{L}]*)"
+                },
+                {
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.test.axiom"
+                        }
+                    },
+                    "match": "\b(test)\\s+(?=[\"'])"
+                }
+            ]
+        },
+        "types": {
+            "name": "support.type.axiom",
+            "match": "\b(i8|i16|i32|i64|u8|u16|u32|u64|f16|bf16|f32|f64|int|float|complex|bool|str|bytes|list|dict|set|tuple|range|tensor|buffer|vec|ptr|dyn|none|List|Dict|Set|Tuple)\b"
+        },
+        "transpose": {
+            "name": "keyword.operator.transpose.axiom",
+            "match": "(?<=[\\)\\]])'+|(?<=\\w)(?<!\\b[rRfFbB])(?<!\\b[rRfFbB]{2})'+"
+        }
+    },
+    "scopeName": "source.axiom",
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Axiom",
+    "patterns": [
+        {
+            "include": "#comments"
+        },
+        {
+            "include": "#transpose"
+        },
+        {
+            "include": "#strings"
+        },
+        {
+            "include": "#numbers"
+        },
+        {
+            "include": "#decorators"
+        },
+        {
+            "include": "#declarations"
+        },
+        {
+            "include": "#keywords"
+        },
+        {
+            "include": "#query"
+        },
+        {
+            "include": "#types"
+        },
+        {
+            "include": "#constants"
+        },
+        {
+            "include": "#this"
+        },
+        {
+            "include": "#calls"
+        },
+        {
+            "include": "#operators"
+        }
+    ]
+}

@@ -1,0 +1,13 @@
+fun str.krzycz(n: int = 1) { return this.upper() + "!" * n; }
+fun(int) list.suma_kwadratow() { return sum([x * x for x in this]); }
+fun int.razy(f) { for i in 0 to this - 1 { f(i); } }
+fun dict.odwroc() { return {v: k for k, v in this.items()}; }
+class Punkt { con(x, y) { this.x = x; this.y = y; } }
+fun Punkt.dlugosc() { return (x ^ 2 + y ^ 2) ^ 0.5; }
+class Punkt3(Punkt) { con(x, y, z) { super().__init__(x, y); this.z = z; } }
+print("hej".krzycz(), "a".krzycz(3), [1, 2, 3].suma_kwadratow());
+3.razy(i => print("i =", i));
+print({"a": 1}.odwroc(), Punkt(3, 4).dlugosc(), Punkt3(3, 4, 0).dlugosc());
+fun str.upper() { return "nadpisane"; }
+print("x".upper());
+try { fun Nieznany.f() { } } except NameError as e { print(e); }

@@ -1,0 +1,27 @@
+hello 10 12.5 <class 'int'> <class 'float'>
+3.0
+znak 1
+do 21
+f 14
+5 x none
+TypeError: wynik zly: oczekiwano typu i32, otrzymano str ('tekst')
+2 1 1 [2, 3, 4]
+{'a': 1, 'b': 2} {:} set{1, 2, 3} set{}
+{'a': 10, 'b': 20}
+[0, 4, 16, 36, 64]
+25 5 4
+[30, 50, 80]
+6
+    Łukasz|3.14|00042|1,234,567|'Łukasz'
+a=10
+znaleziono 2 3
+bez break
+n 3
+m 3
+domyslne none
+[0, 3, 6, 9] [10, 7, 4, 1] [0, 3, 6, 9] range(1, 6)
+1024 81 -9 1.4142135623730951 5 1048576 128 1 7
+27
+dwie cyfry
+ĄĘÓŁŚŻŹĆŃ 6
+[exit 0]

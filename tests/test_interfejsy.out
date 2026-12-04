@@ -1,0 +1,6 @@
+Kwadrat o polu 4.0 true true
+TypeError nie można utworzyć obiektu klasy 'Zly' — brak implementacji metod abstrakcyjnych: 'pole' (Ksztalt)
+7.0
+Cześć, Jan true false
+nie można utworzyć obiektu klasy 'Polowa' — brak implementacji metod abstrakcyjnych: 'wiek' (Osoba)
+[exit 0]

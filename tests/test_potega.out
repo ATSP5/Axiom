@@ -1,0 +1,6 @@
+1024 1024 1.4142135623730951 -8 0.5 9 5
+9
+65025
+462068072803536855906378252728602401551029028414946485847699333055955922805275437143
+test_potega.ax:4: ostrzeżenie: '^' to w Axiom potęga, nie XOR (literał szesnastkowy / binarny sugeruje operację bitową) — XOR: 'a xor b'
+[exit 0]

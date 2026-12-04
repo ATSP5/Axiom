@@ -1,0 +1,9 @@
+9 3 42 10 42 [10, 20, 30] [3, 2, 1]
+wynik 2 f-string
+b'abc\x00\xff' 5 97 255 b'bc' b'ab' b'abab' true true [97, 98, 99, 0, 255] true 1
+b'za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87' zażółć 10 b'za\xbf\xf3\xb3\xe6' żółw b'a\x00b\x00'
+b'AB' b'\x00\x00\x00' b'\xde\xad' 01ab [b'a', b'b'] <class 'bytes'> b'\xc4\x85'
+UnicodeEncodeError: kodowanie 'ascii' nie obsługuje znaku U+0105 (pozycja 0)
+UnicodeDecodeError: nie można zdekodować bajtu 0xff (pozycja 0) w kodowaniu 'utf-8'
+b'?' a
+[exit 0]

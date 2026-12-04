@@ -1,0 +1,6 @@
+ValueError: [ValueError('a'), ValueError('c')]
+TypeError: [TypeError('b')]
+tylko [ValueError('v')]
+reszta: [KeyError('k')]
+opakowany: [ValueError('pojedynczy')]
+[exit 0]

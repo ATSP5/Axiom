@@ -1,0 +1,70 @@
+## Moduł standardowy `kolekcje` — struktury danych napisane w Axiom.
+
+## Kolejka FIFO.
+class Kolejka<T> {
+    con(elementy = []) {
+        this._dane = list(elementy);
+        this._poczatek = 0;
+    }
+    met push(x: T) { this._dane.append(x); }
+    met(T) pop() {
+        if this._poczatek >= len(this._dane) { raise IndexError("pop() z pustej kolejki"); }
+        x = this._dane[this._poczatek];
+        this._poczatek += 1;
+        if this._poczatek > 64 and this._poczatek * 2 > len(this._dane) {
+            this._dane = this._dane[this._poczatek:];
+            this._poczatek = 0;
+        }
+        return x;
+    }
+    met(T?) peek() { return this._dane[this._poczatek] if len(this) > 0 else none; }
+    met(int) __len__() { return len(this._dane) - this._poczatek; }
+    met(bool) __bool__() { return len(this) > 0; }
+    met __iter__() { return this._dane[this._poczatek:]; }
+    met(str) __repr__() { return f"Kolejka({this._dane[this._poczatek:]})"; }
+}
+
+## Stos LIFO.
+class Stos<T> {
+    con(elementy = []) { this.elementy = list(elementy); }
+    met push(x: T) { this.elementy.append(x); }
+    met(T?) pop() { return this.elementy.pop() if this.elementy else none; }
+    met(T?) peek() { return this.elementy[-1] if this.elementy else none; }
+    met(int) __len__() { return len(this.elementy); }
+    met(bool) __bool__() { return len(this.elementy) > 0; }
+    met __iter__() { return reversed(this.elementy); }
+    met(str) __repr__() { return f"Stos({this.elementy})"; }
+}
+
+## Licznik wystąpień (jak collections.Counter).
+class Licznik {
+    con(elementy = []) {
+        this.dane = {:};
+        for x in elementy { this.dodaj(x); }
+    }
+    met dodaj(x, n: int = 1) { this.dane[x] = this.dane.get(x, 0) + n; }
+    met najczestsze(n: int? = none) {
+        posort = this.dane.items().order_by_desc(_[1]).to_list();
+        return posort if n is none else posort[:n];
+    }
+    met __getitem__(x) { return this.dane.get(x, 0); }
+    met(int) __len__() { return len(this.dane); }
+    met __iter__() { return this.dane.keys(); }
+    met(str) __repr__() { return f"Licznik({this.dane})"; }
+}
+
+# ---------------------------------------------------------------- testy (axiom test lib)
+test "Kolejka: FIFO" {
+    k = Kolejka<int>([1, 2]);
+    k.push(3);
+    assert(k.pop() == 1 and k.pop() == 2 and len(k) == 1 and k.peek() == 3);
+}
+test "Stos: LIFO" {
+    s = Stos<str>();
+    s.push("a"); s.push("b");
+    assert(s.pop() == "b" and s.peek() == "a" and len(s) == 1);
+}
+test "Licznik: najczęstsze" {
+    l = Licznik("abracadabra");
+    assert(l["a"] == 5 and l.najczestsze(1)[0][0] == "a" and l["z"] == 0);
+}

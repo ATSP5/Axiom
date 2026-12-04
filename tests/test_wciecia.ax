@@ -1,0 +1,37 @@
+# Wcięcia i nowe linie nie mają znaczenia — instrukcję kończy ';'.
+# Te trzy funkcje są równoważne.
+fun a(x) { if x > 0 { return "dodatnia"; } else { return "niedodatnia"; } }
+
+fun b(x)
+{
+    if x > 0
+    {
+return "dodatnia";
+    }
+            else
+    {
+        return "niedodatnia";
+    }
+}
+
+fun c(x) {
+        if x > 0 {
+    return "dodatnia";
+        } else { return "niedodatnia"; }
+}
+for f in [a, b, c] { print(f(1), f(-1)); }
+x = 1; y = 2; z = x + y; print(z);
+wynik = max(1,
+    2,
+        3);
+print(wynik);
+dluga = 1
+      + 2
+      - 3
+      + 10;
+print("dluga", dluga);
+{
+    lokalna = 5;
+    print("blok", lokalna);
+}
+try { print(lokalna); } except NameError { print("lokalna poza blokiem: NameError"); }

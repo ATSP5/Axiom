@@ -1,0 +1,17 @@
+## Funkcja.
+fun f(x) {
+    if x > 0
+    {
+        return x;
+    }
+    else {
+        return -x;
+    }
+}
+wynik = from v in [1, 2, 3]
+    where v > 1
+    select v;
+
+
+print(f(-3), wynik);
+[exit 0]

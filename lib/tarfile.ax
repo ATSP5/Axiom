@@ -1,0 +1,246 @@
+## Moduł `tarfile` — archiwa tar (format ustar), także skompresowane gzip (.tar.gz / .tgz).
+##
+## ```axiom
+## import tarfile;
+## with tarfile.open("kopia.tar.gz", "w:gz") as t { t.add("dane"); }      # katalog rekurencyjnie
+## with tarfile.open("kopia.tar.gz") as t { print(t.getnames()); t.extractall("cel"); }
+## ```
+import os;
+import gzip;
+import time;
+
+_otworz = open;   # wbudowane open (niżej moduł definiuje własne tarfile.open)
+
+const REGTYPE = "0";
+const DIRTYPE = "5";
+const SYMTYPE = "2";
+
+## Opis jednego wpisu archiwum.
+class TarInfo {
+    con(name: str = "") {
+        this.name = name; this.size = 0; this.mtime = int(time.time()); this.mode = 420; this.type = REGTYPE;
+        this.linkname = ""; this.uid = 0; this.gid = 0; this.uname = ""; this.gname = ""; this._offset = 0;
+    }
+    met(bool) isfile() { return type == REGTYPE or type == "\0" or type == "7"; }
+    met(bool) isdir() { return type == DIRTYPE; }
+    met(bool) issym() { return type == SYMTYPE; }
+    met(str) __repr__() { return f"<TarInfo '{name}' {size} B>"; }
+}
+
+class ReadError(OSError) { }
+
+fun(int) _oct(pole: bytes) {
+    t = pole.rstrip(b"\x00").strip().decode("ascii", "replace");
+    if t == "" { return 0; }
+    return int(t, 8);
+}
+fun _str(pole: bytes) { i = pole.find(b"\x00"); return (pole if i < 0 else pole[:i]).decode("utf-8", "replace"); }
+fun _pole(tekst: str, n: int) {
+    b = tekst.encode();
+    if len(b) > n { raise ValueError(f"tarfile: wartość '{tekst}' jest za długa (maks. {n} bajtów)"); }
+    return b + b"\x00" * (n - len(b));
+}
+fun _liczba(x: int, n: int) {
+    t = f"{x:o}";
+    if len(t) > n - 1 { raise ValueError("tarfile: liczba za duża dla nagłówka ustar"); }
+    return ("0" * (n - 1 - len(t)) + t).encode() + b"\x00";
+}
+
+## Nagłówek ustar (512 bajtów) dla wpisu.
+fun _naglowek(ti: TarInfo) {
+    nazwa = ti.name; prefiks = "";
+    if len(nazwa.encode()) > 100 {   # długie ścieżki: prefiks (155) + nazwa (100)
+        i = nazwa.rfind("/", 0, 156);
+        if i <= 0 or len(nazwa[i + 1:].encode()) > 100 { raise ValueError(f"tarfile: ścieżka za długa: {nazwa}"); }
+        prefiks = nazwa[:i]; nazwa = nazwa[i + 1:];
+    }
+    h = _pole(nazwa, 100) + _liczba(ti.mode, 8) + _liczba(ti.uid, 8) + _liczba(ti.gid, 8) + _liczba(ti.size, 12) + _liczba(ti.mtime, 12);
+    h = h + b"        " + ti.type.encode() + _pole(ti.linkname, 100) + b"ustar\x0000" + _pole(ti.uname, 32) + _pole(ti.gname, 32);
+    h = h + _liczba(0, 8) + _liczba(0, 8) + _pole(prefiks, 155) + b"\x00" * 12;
+    suma = sum(h);
+    t = f"{suma:o}";
+    return h[:148] + ("0" * (6 - len(t)) + t).encode() + b"\x00 " + h[156:];
+}
+
+class TarFile {
+    ## Otwiera archiwum: tryb "r" (także .gz rozpoznawane automatycznie), "r:gz", "w", "w:gz", "a" (bez kompresji).
+    con(nazwa: str, tryb: str = "r") {
+        this.name = nazwa; this.mode = tryb; this._wpisy = []; this._dane = b""; this._zmieniony = false; this._zamkniety = false;
+        if tryb.startswith("r") or tryb == "a" {
+            if tryb == "a" and not os.path.exists(nazwa) { tryb = "w"; this.mode = "w"; }
+            else {
+                surowe = b"";
+                with _otworz(nazwa, "rb") as f { surowe = f.read(); }
+                if len(surowe) >= 2 and surowe[0] == 31 and surowe[1] == 139 {
+                    if tryb == "a" { raise ValueError("tarfile: dopisywanie do skompresowanego archiwum nie jest obsługiwane"); }
+                    surowe = gzip.decompress(surowe);
+                } elif tryb == "r:gz" { raise ReadError("tarfile: plik nie jest skompresowany gzip"); }
+                this._dane = surowe;
+                _wczytaj();
+                if tryb == "a" { this._dane = this._dane[:_koniec]; }
+            }
+        }
+        if not (tryb in ("r", "r:", "r:gz", "r:*", "w", "w:", "w:gz", "a")) { raise ValueError(f"tarfile: nieznany tryb '{tryb}'"); }
+    }
+    met _wczytaj() {
+        poz = 0;
+        n = len(_dane);
+        this._koniec = 0;
+        dlugaNazwa = none;
+        if n > 0 and n < 512 { raise ReadError("tarfile: plik jest za krótki na archiwum tar"); }
+        while poz + 512 <= n {
+            h = _dane[poz:poz + 512];
+            if h == b"\x00" * 512 { break; }
+            suma = _oct(h[148:156]);
+            if suma != sum(h[:148]) + 256 + sum(h[156:]) { raise ReadError(f"tarfile: uszkodzony nagłówek (pozycja {poz})"); }
+            ti = TarInfo(_str(h[0:100]));
+            prefiks = _str(h[345:500]) if h[257:262] == b"ustar" else "";
+            if prefiks != "" { ti.name = prefiks + "/" + ti.name; }
+            ti.mode = _oct(h[100:108]); ti.uid = _oct(h[108:116]); ti.gid = _oct(h[116:124]);
+            ti.size = _oct(h[124:136]); ti.mtime = _oct(h[136:148]);
+            ti.type = chr(h[156]) if h[156] != 0 else REGTYPE;
+            ti.linkname = _str(h[157:257]); ti.uname = _str(h[265:297]); ti.gname = _str(h[297:329]);
+            ti._offset = poz + 512;
+            poz = poz + 512 + (ti.size + 511) // 512 * 512;
+            if ti.type == "L" {   # GNU: długa nazwa w następnym bloku
+                dlugaNazwa = _str(_dane[ti._offset:ti._offset + ti.size]);
+                continue;
+            }
+            if ti.type in ("x", "g") { continue; }   # rozszerzone nagłówki pax — pomijane
+            if dlugaNazwa is not none { ti.name = dlugaNazwa; dlugaNazwa = none; }
+            if ti.name.endswith("/") and ti.type == REGTYPE { ti.type = DIRTYPE; }
+            this._wpisy.append(ti);
+            this._koniec = poz;
+        }
+    }
+    met _sprawdz(zapis: bool) {
+        if _zamkniety { raise ValueError("tarfile: archiwum jest zamknięte"); }
+        if zapis and mode.startswith("r") { raise OSError("tarfile: archiwum otwarte tylko do odczytu"); }
+    }
+    ## Lista wpisów (TarInfo).
+    met getmembers() { _sprawdz(false); return list(_wpisy); }
+    ## Lista nazw wpisów.
+    met getnames() { _sprawdz(false); return [w.name for w in _wpisy]; }
+    ## Wpis o podanej nazwie (KeyError, gdy brak).
+    met getmember(nazwa: str) {
+        for w in reversed(_wpisy) { if w.name == nazwa or w.name.rstrip("/") == nazwa.rstrip("/") { return w; } }
+        raise KeyError(f"tarfile: w archiwum nie ma '{nazwa}'");
+    }
+    ## Zawartość pliku z archiwum (bytes); dla katalogów none.
+    met extractfile(wpis) {
+        _sprawdz(false);
+        if isinstance(wpis, str) { wpis = getmember(wpis); }
+        if not wpis.isfile() { return none; }
+        return _dane[wpis._offset:wpis._offset + wpis.size];
+    }
+    ## Rozpakowuje jeden wpis do katalogu `cel`.
+    met extract(wpis, cel: str = ".") {
+        _sprawdz(false);
+        if isinstance(wpis, str) { wpis = getmember(wpis); }
+        sciezka = _bezpieczna(cel, wpis.name);
+        if wpis.isdir() { os.makedirs(sciezka, exist_ok = true); return; }
+        if not wpis.isfile() { return; }   # dowiązania są pomijane
+        katalog = os.path.dirname(sciezka);
+        if katalog != "" { os.makedirs(katalog, exist_ok = true); }
+        with _otworz(sciezka, "wb") as f { f.write(extractfile(wpis)); }
+    }
+    ## Rozpakowuje całe archiwum (albo wybrane `members`) do katalogu `path`.
+    met extractall(path: str = ".", members = none) {
+        for w in (members ?? _wpisy) { extract(w, path); }
+    }
+    met _bezpieczna(cel: str, nazwa: str) {
+        n = nazwa.replace("\\", "/");
+        if n.startswith("/") or ".." in n.split("/") or (len(n) > 1 and n[1] == ":") {
+            raise ValueError(f"tarfile: niebezpieczna ścieżka w archiwum: '{nazwa}'");
+        }
+        return os.path.join(cel, n);
+    }
+    ## Dodaje dane `bytes` jako plik `nazwa`.
+    met addfile_bytes(nazwa: str, dane, mtime = none) {
+        _sprawdz(true);
+        if isinstance(dane, str) { dane = dane.encode(); }
+        ti = TarInfo(nazwa.replace("\\", "/")); ti.size = len(dane);
+        if mtime is not none { ti.mtime = int(mtime); }
+        _dopisz(ti, dane);
+    }
+    met _dopisz(ti, tresc) {
+        ti._offset = len(_dane) + 512;
+        this._dane = _dane + _naglowek(ti) + tresc + b"\x00" * ((512 - len(tresc) % 512) % 512);
+        this._wpisy.append(ti);
+        this._zmieniony = true;
+    }
+    ## Dodaje plik lub katalog (rekurencyjnie) pod nazwą `arcname`.
+    met add(nazwa: str, arcname: str? = none, recursive: bool = true) {
+        _sprawdz(true);
+        arc = (arcname ?? nazwa).replace("\\", "/");
+        while arc.startswith("./") { arc = arc[2:]; }
+        arc = arc.lstrip("/");
+        if os.path.isdir(nazwa) {
+            ti = TarInfo(arc.rstrip("/") + "/"); ti.type = DIRTYPE; ti.mode = 493; ti.mtime = int(os.path.getmtime(nazwa));
+            if arc != "" and arc != "." { _dopisz(ti, b""); }
+            if recursive {
+                for el in sorted(os.listdir(nazwa)) {
+                    add(os.path.join(nazwa, el), (arc.rstrip("/") + "/" + el) if arc not in ("", ".") else el, true);
+                }
+            }
+            return;
+        }
+        zawartosc = b"";
+        with _otworz(nazwa, "rb") as f { zawartosc = f.read(); }
+        ti = TarInfo(arc); ti.size = len(zawartosc); ti.mtime = int(os.path.getmtime(nazwa));
+        _dopisz(ti, zawartosc);
+    }
+    ## Zapisuje archiwum (tryby w / a) i zamyka je.
+    met close() {
+        if _zamkniety { return; }
+        if _zmieniony or mode.startswith("w") {
+            wynik = _dane + b"\x00" * 1024;
+            wynik = wynik + b"\x00" * ((10240 - len(wynik) % 10240) % 10240);   # rekord 10 KiB jak w GNU tar
+            if mode == "w:gz" { wynik = gzip.compress(wynik); }
+            with _otworz(name, "wb") as f { f.write(wynik); }
+        }
+        this._zamkniety = true;
+    }
+    met __enter__() { return this; }
+    met __exit__(t, v, tb) { close(); return false; }
+    met __iter__() { return iter(_wpisy); }
+    met(int) __len__() { return len(_wpisy); }
+}
+
+## `tarfile.open(nazwa, tryb)` — jak konstruktor TarFile; tryb "w:gz" kompresuje.
+fun open(nazwa: str, mode: str = "r") { return TarFile(nazwa, mode); }
+
+## Czy plik jest archiwum tar (także .tar.gz).
+fun(bool) is_tarfile(nazwa: str) {
+    try { t = TarFile(nazwa, "r"); t.close(); return true; } except Exception { return false; }
+}
+
+test "tarfile: zapis i odczyt" {
+    import tempfile; import shutil;
+    tmp = tempfile.mkdtemp();
+    try {
+        os.makedirs(os.path.join(tmp, "zrodlo", "pod"));
+        with _otworz(os.path.join(tmp, "zrodlo", "a.txt"), "w") as f { f.write("zażółć"); }
+        with _otworz(os.path.join(tmp, "zrodlo", "pod", "b.bin"), "wb") as f { f.write(b"\x00\x01" * 700); }
+        for tryb in ["w", "w:gz"] {
+            arch = os.path.join(tmp, "x.tar" + (".gz" if tryb == "w:gz" else ""));
+            with open(arch, tryb) as t { t.add(os.path.join(tmp, "zrodlo"), arcname = "zrodlo"); t.addfile_bytes("dodatek/c.txt", "C"); }
+            assert(is_tarfile(arch));
+            with open(arch) as t {
+                assert(t.getnames() == ["zrodlo/", "zrodlo/a.txt", "zrodlo/pod/", "zrodlo/pod/b.bin", "dodatek/c.txt"]);
+                assert(t.extractfile("zrodlo/a.txt").decode() == "zażółć" and t.getmember("zrodlo/pod/b.bin").size == 1400);
+                t.extractall(os.path.join(tmp, "cel"));
+            }
+            with _otworz(os.path.join(tmp, "cel", "zrodlo", "pod", "b.bin"), "rb") as f { assert(f.read() == b"\x00\x01" * 700); }
+            shutil.rmtree(os.path.join(tmp, "cel"));
+        }
+        arch = os.path.join(tmp, "x.tar");
+        with open(arch, "a") as t { t.addfile_bytes("nowy.txt", "N"); }
+        with open(arch) as t { assert(t.getnames()[-1] == "nowy.txt" and len(t) == 6); }
+        with open(arch, "w") as t { t.addfile_bytes("../zly.txt", "x"); }
+        with open(arch) as t {
+            try { t.extractall(os.path.join(tmp, "cel")); assert(false); } except ValueError { }
+        }
+        assert(not is_tarfile(os.path.join(tmp, "zrodlo", "a.txt")));
+    } finally { shutil.rmtree(tmp); }
+}

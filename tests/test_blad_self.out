@@ -1,0 +1,2 @@
+test_blad_self.ax:2:5: błąd składni: metoda nie deklaruje 'self' — obiekt jest dostępny automatycznie jako 'this'
+[exit 1]

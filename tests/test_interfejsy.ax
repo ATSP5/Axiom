@@ -1,0 +1,19 @@
+interface Ksztalt {
+    met(f64) pole();
+    met(str) opis() { return f"{type(this).__name__} o polu {pole()}"; }
+}
+class Kwadrat(Ksztalt) { con(a) { this.a = a; } met(f64) pole() { return a * a; } }
+class Kolo { con(r) { this.r = r; } met(f64) pole() { return 3.0 * r * r; } }
+k = Kwadrat(2.0);
+print(k.opis(), isinstance(k, Ksztalt), isinstance(Kolo(1.0), Ksztalt));
+class Zly(Ksztalt) { }
+try { z = Zly(); print("utworzono Zly"); z.pole(); } except Exception as e { print(type(e).__name__, e); }
+fun suma(xs: List<Ksztalt>) { return sum([x.pole() for x in xs]); }
+print(suma([k, Kolo(1.0)]));
+# interfejs dziedziczący po interfejsie; klasa abstrakcyjna pośrednia
+interface Nazwany { met(str) nazwa(); met(str) powitanie() { return "Cześć, " + nazwa(); } }
+interface Osoba(Nazwany) { met(int) wiek(); }
+class Jan(Osoba) { met(str) nazwa() { return "Jan"; } met(int) wiek() { return 30; } }
+print(Jan().powitanie(), isinstance(Jan(), Nazwany), isinstance("tekst", Nazwany));
+class Polowa(Osoba) { met(str) nazwa() { return "?"; } }
+try { Polowa(); } except TypeError as e { print(e); }

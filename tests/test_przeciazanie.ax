@@ -1,0 +1,34 @@
+# Przeciążanie funkcji i metod (spec 8.1).
+fun opis(x: int) { return "int"; }
+fun opis(x: str) { return "str"; }
+fun opis(x: f64) { return "f64"; }
+fun opis(x) { return "inne"; }
+print(opis(1), opis("a"), opis(2.5), opis([1]), opis(true));
+
+fun pole(a: int) { return a * a; }
+fun pole(a: int, b: int) { return a * b; }
+print(pole(3), pole(3, 4));
+
+class Kolo { r: f64; }
+class Prostokat { a: f64; b: f64; }
+class Kwadrat(Prostokat) { }
+fun(f64) obwod(k: Kolo) { return 2 * 3 * k.r; }
+fun(f64) obwod(p: Prostokat) { return 2 * (p.a + p.b); }
+fun(f64) obwod(k: Kwadrat) { return 4 * k.a; }
+print(obwod(Kolo(1)), obwod(Prostokat(1, 2)), obwod(Kwadrat(3, 3)));
+
+class Drukarka {
+    met drukuj(x: int) { return f"liczba {x}"; }
+    met drukuj(x: str, powtorz: int = 1) { return x * powtorz; }
+    fun utworz() { return Drukarka(); }
+    fun utworz(nazwa: str) { return f"Drukarka {nazwa}"; }
+}
+d = Drukarka();
+print(d.drukuj(5), d.drukuj("ab"), d.drukuj("ab", powtorz = 3), Drukarka.utworz("X"), type(Drukarka.utworz()).__name__);
+try { obwod(5); } except TypeError as e { print("TypeError:", e); }
+fun dwa(a: int, b) { return 1; }
+fun dwa(a, b: int) { return 2; }
+try { dwa(1, 2); } except TypeError as e { print("TypeError:", e); }
+fun redef(x) { return "stara"; }
+fun redef(x) { return "nowa"; }       # ta sama sygnatura: zastąpienie
+print(redef(0));

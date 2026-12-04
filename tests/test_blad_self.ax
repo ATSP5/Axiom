@@ -1,0 +1,3 @@
+class A {
+    met f(self) { return 1; }
+}

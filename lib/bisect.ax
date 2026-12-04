@@ -1,0 +1,43 @@
+## Moduł `bisect` — wyszukiwanie binarne w posortowanych listach.
+
+## Pierwsza pozycja, na którą można wstawić `x`, zachowując porządek (przed równymi).
+fun(int) bisect_left(a, x, lo: int = 0, hi: int? = none, key = none) {
+    if hi is none { hi = len(a); }
+    while lo < hi {
+        srodek = (lo + hi) // 2;
+        v = a[srodek] if key is none else key(a[srodek]);
+        if v < x { lo = srodek + 1; } else { hi = srodek; }
+    }
+    return lo;
+}
+
+## Ostatnia pozycja, na którą można wstawić `x` (za równymi).
+fun(int) bisect_right(a, x, lo: int = 0, hi: int? = none, key = none) {
+    if hi is none { hi = len(a); }
+    while lo < hi {
+        srodek = (lo + hi) // 2;
+        v = a[srodek] if key is none else key(a[srodek]);
+        if x < v { hi = srodek; } else { lo = srodek + 1; }
+    }
+    return lo;
+}
+
+fun(int) bisect(a, x, lo: int = 0, hi: int? = none, key = none) { return bisect_right(a, x, lo, hi, key); }
+
+## Wstawia `x` do posortowanej listy (przed równymi).
+fun insort_left(a: list, x, key = none) { a.insert(bisect_left(a, x if key is none else key(x), key = key), x); }
+
+## Wstawia `x` do posortowanej listy (za równymi).
+fun insort_right(a: list, x, key = none) { a.insert(bisect_right(a, x if key is none else key(x), key = key), x); }
+
+fun insort(a: list, x, key = none) { insort_right(a, x, key); }
+
+test "bisect" {
+    a = [1, 2, 4, 4, 7];
+    assert(bisect_left(a, 4) == 2 and bisect_right(a, 4) == 4 and bisect(a, 0) == 0 and bisect(a, 9) == 5);
+    insort(a, 5); insort_left(a, 4);
+    assert(a == [1, 2, 4, 4, 4, 5, 7]);
+    oceny = "FDCBA";
+    progi = [60, 70, 80, 90];
+    assert([oceny[bisect(progi, p)] for p in [33, 99, 77, 70]] == ["F", "A", "C", "C"]);
+}

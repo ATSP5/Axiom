@@ -1,0 +1,5 @@
+# '^' to potęga (alias '**'), XOR to 'xor'.
+print(2 ^ 10, 2 ** 10, 2 ^ 0.5, (-2) ^ 3, 2 ^ -1, 10 xor 3, 6 xor 3);
+x = 3; x ^= 2; print(x);
+print(0xFF ^ 2);                     # ostrzeżenie: literał szesnastkowy sugeruje XOR
+try { print(7 ^ 99); } except OverflowError as e { print("OverflowError:", e); }

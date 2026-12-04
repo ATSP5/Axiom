@@ -1,0 +1,99 @@
+import math;
+# --- macierze, listy, zmienne modułu, błędy, specjalizacja typów
+N = 3; skala = 0.5;
+@jit
+fun mnoz(A: Matrix, B: Matrix) {
+    C = zeros(A.rows, B.cols);
+    for i in 0 to A.rows - 1 { for j in 0 to B.cols - 1 {
+        s = 0.0;
+        for k in 0 to A.cols - 1 { s += A[i, k] * B[k, j]; }
+        C[i, j] = s;
+    } }
+    return C;
+}
+A = mat[1, 2; 3, 4]; B = mat[5, 6; 7, 8];
+print(mnoz(A, B) == A * B, jit_status(mnoz));
+@jit
+fun globalne(x: f64) { return x * skala + N; }
+print(globalne(4)); skala = 2.0; print(globalne(4));
+@jit
+fun bez_typow(a, b) { return a + b * 2; }
+print(bez_typow(1, 2), bez_typow(1.5, 2), bez_typow(1, 2.5), jit_status(bez_typow));
+print(bez_typow("a", "b"), "<- teksty: interpreter");
+@jit
+fun lista(xs: List<f64>, k: int) { s = 0.0; for x in xs { s += x; } xs[0] = s; return len(xs) + k; }
+dane = [1.0, 2.0, 3.5]; print(lista(dane, 10), dane);
+@jit
+fun dziel(a: int, b: int) { return a // b + a % b; }
+print(dziel(17, 5), dziel(-17, 5));
+try { dziel(1, 0); } except ZeroDivisionError as e { print("ZeroDivisionError:", e); }
+@jit
+fun poza(A: Matrix, i: int) { return A[i, 0]; }
+try { poza(A, 5); } except IndexError as e { print("IndexError:", e); }
+print(poza(A, -1));
+@jit
+fun mieszane(n: i32, x: f32) {
+    w: i64 = 0; i = 0;
+    while i < n { if i % 2 == 0 and not (i == 4) { w += i; } elif i > 100 { break; } else { w -= 1; } i += 1; }
+    return (w, x)[0] if false else w * 1.0 + math.sqrt(x) + math.pi - math.floor(2.7) + abs(-3) + max(1, 2.5) + min(4, 2) + (2 ^ 10) + (7 if n > 3 else 8);
+}
+print(jit_status(mieszane));
+@jit
+fun mieszane2(n: i32, x: f32) {
+    w: i64 = 0; i = 0;
+    while i < n { if i % 2 == 0 and not (i == 4) { w += i; } elif i > 100 { break; } else { w -= 1; } i += 1; }
+    return w * 1.0 + math.sqrt(x) + math.pi - math.floor(2.7) + abs(-3) + max(1, 2.5) + min(4, 2) + (2 ^ 10) + (7 if n > 3 else 8);
+}
+fun mieszane2_i(n: i32, x: f32) {
+    w: i64 = 0; i = 0;
+    while i < n { if i % 2 == 0 and not (i == 4) { w += i; } elif i > 100 { break; } else { w -= 1; } i += 1; }
+    return w * 1.0 + math.sqrt(x) + math.pi - math.floor(2.7) + abs(-3) + max(1, 2.5) + min(4, 2) + (2 ^ 10) + (7 if n > 3 else 8);
+}
+print(mieszane2(10, 2.25), mieszane2_i(10, 2.25), jit_status(mieszane2));
+try { mieszane2(3000000000, 1); } except OverflowError as e { print("OverflowError:", e); }
+@jit
+fun zakres_f() { s = 0.0; n = 0; for x in 0 to 1 step 0.1 { s += x; n += 1; } return s * 1000 + n; }
+fun zakres_f_i() { s = 0.0; n = 0; for x in 0 to 1 step 0.1 { s += x; n += 1; } return s * 1000 + n; }
+print(zakres_f(), zakres_f_i(), jit_status(zakres_f));
+@jit
+fun lancuch(a: int, b: int, c: int) { (x, y) = (b, a + b); if a < b < c and (x, y) != 0 { return 1; } return 0; }
+print(jit_status(lancuch));
+@jit
+fun fibo(n: int) { a = 0; b = 1; for i in range(0, n) { (a, b) = (b, a + b); } return a; }
+print(fibo(50), 0 <= fibo(3) < 5, jit_status(fibo));
+@jit(strict = true)
+fun scisla(s: str) { return s; }
+try { scisla("x"); } except TypeError as e { print("TypeError:", e); }
+@jit
+fun spr(x: f64) { assert(x >= 0, "x musi być nieujemne"); if x > 100 { raise ValueError("za duże"); } return x; }
+try { spr(-1); } except AssertionError as e { print("AssertionError:", e); }
+try { spr(1000); } except ValueError as e { print("ValueError:", e); }
+# --- @inline, @aot, @parallel (funkcje elementowe), parallel for z redukcją
+@inline
+fun kwadrat(x: f64) { return x * x; }
+@aot
+fun(f64) norma(xs: List<f64>) { s = 0.0; for x in xs { s += kwadrat(x); } return math.sqrt(s); }
+print(norma([3.0, 4.0]), jit_status(norma));
+try {
+    @aot
+    fun zla(x) { return x; }
+} except TypeError as e { print("TypeError:", e); }
+@parallel
+fun(f64) gauss(x: f64, sigma: f64) { return math.exp(-x * x / (2 * sigma * sigma)); }
+print(gauss(0.0, 1.0), gauss(mat[0, 1, 2], 1.0), gauss([0, 1], 2.0), jit_status(gauss));
+@jit
+fun pi_rownolegle(n: int) {
+    suma = 0.0;
+    parallel for i in 0 to n - 1 reduce(+: suma) { x = (i + 0.5) / n; suma += 4.0 / (1.0 + x * x); }
+    return suma / n;
+}
+print(f"{pi_rownolegle(2000000):.8f}", jit_status(pi_rownolegle));
+@jit
+fun wypelnij(A: Matrix) { parallel for i in 0 to A.rows - 1 { for j in 0 to A.cols - 1 { A[i, j] = i * 10 + j; } } }
+M = zeros(3, 4); wypelnij(M); print(M[2, 3], M.sum(), jit_status(wypelnij));
+@jit
+fun maksimum(xs: List<f64>) { m = -1e300; parallel for i in range(0, len(xs)) reduce(max: m) { m = max(m, xs[i]); } return m; }
+print(maksimum([3.0, 9.5, -2.0, 7.0]), jit_status(maksimum));
+@jit
+fun wyscig(n: int) { s = 0; parallel for i in 0 to n { s += i; } return s; }
+print(wyscig(10), "|", jit_status(wyscig));

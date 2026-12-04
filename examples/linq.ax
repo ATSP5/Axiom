@@ -1,0 +1,41 @@
+## Zapytania w stylu C# LINQ — składnia zapytań, metod i wariant równoległy.
+
+class Osoba {
+    con(imie: str, miasto: str, wiek: i32) {
+        this.imie = imie; this.miasto = miasto; this.wiek = wiek;
+    }
+}
+
+osoby = [
+    Osoba("Anna", "Kraków", 34), Osoba("Jan", "Warszawa", 17), Osoba("Piotr", "Kraków", 45),
+    Osoba("Ewa", "Gdańsk", 29), Osoba("Kasia", "Warszawa", 52), Osoba("Ola", "Kraków", 12),
+];
+
+# składnia zapytań
+dorosli = from o in osoby
+          where o.wiek >= 18
+          orderby o.wiek desc
+          select (o.imie, o.wiek);
+for d in dorosli { print(f"{d.imie:<6} {d.wiek}"); }
+
+# grupowanie z kontynuacją `into`
+print();
+statystyki = from o in osoby
+             group o by o.miasto into g
+             orderby g.count() desc, g.key
+             select (miasto = g.key, liczba = g.count(), srednia = g.average(_.wiek));
+for s in statystyki { print(f"{s.miasto:<9} osób: {s.liczba}  średni wiek: {s.srednia:.1f}"); }
+
+# składnia metod z placeholderem `_`
+print();
+print("najstarsza:", osoby.max_by(_.wiek).imie);
+print("imiona z K:", osoby.where(_.imie.startswith("K")).select(_.imie).to_list());
+print("suma lat:", osoby.sum(_.wiek));
+
+# wielowątkowo (etap 1 wykonuje sekwencyjnie, ale z tą samą semantyką)
+print();
+kosztowne = parallel from o in osoby
+            where o.wiek % 2 == 0
+            select o.imie.upper();
+print("parallel:", sorted(kosztowne));
+print(".par():", osoby.par(threads = 4, ordered = true).select(_.imie).take(3).to_list());

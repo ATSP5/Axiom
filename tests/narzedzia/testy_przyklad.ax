@@ -1,0 +1,7 @@
+## Moduł z testami (uruchamiany przez: axiom test).
+fun(int) dodaj(a: int, b: int) { return a + b; }
+
+test "dodawanie" { assert(dodaj(2, 2) == 4); }
+test "zły wynik" { assert(dodaj(2, 2) == 5, "2 + 2 powinno dać 4"); }
+test "wyjątek" { x = [1][5]; }
+test "typy" { assert(type(dodaj(1, 2)) == int); }

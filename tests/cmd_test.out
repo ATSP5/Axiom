@@ -1,0 +1,14 @@
+== narzedzia/testy_przyklad.ax
+  OK    dodawanie
+  BŁĄD  zły wynik
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/testy_przyklad.ax:5
+        AssertionError: 2 + 2 powinno dać 4
+  BŁĄD  wyjątek
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/testy_przyklad.ax:6
+        IndexError: indeks listy poza zakresem
+  OK    typy
+
+Wynik: 2 zaliczonych, 2 niezaliczonych
+[exit 1]

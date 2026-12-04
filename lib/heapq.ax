@@ -1,0 +1,96 @@
+## Moduł `heapq` — kopiec binarny (kolejka priorytetowa) na zwykłej liście; najmniejszy element to `kopiec[0]`.
+
+fun _w_gore(h: list, i: int) {
+    x = h[i];
+    while i > 0 {
+        rodzic = (i - 1) // 2;
+        if not (x < h[rodzic]) { break; }
+        h[i] = h[rodzic];
+        i = rodzic;
+    }
+    h[i] = x;
+}
+
+fun _w_dol(h: list, i: int) {
+    n = len(h);
+    x = h[i];
+    while true {
+        dziecko = 2 * i + 1;
+        if dziecko >= n { break; }
+        if dziecko + 1 < n and h[dziecko + 1] < h[dziecko] { dziecko += 1; }
+        if not (h[dziecko] < x) { break; }
+        h[i] = h[dziecko];
+        i = dziecko;
+    }
+    h[i] = x;
+}
+
+## Dodaje element do kopca.
+fun heappush(h: list, x) { h.append(x); _w_gore(h, len(h) - 1); }
+
+## Zdejmuje i zwraca najmniejszy element.
+fun heappop(h: list) {
+    if not h { raise IndexError("heappop() z pustego kopca"); }
+    ostatni = h.pop();
+    if not h { return ostatni; }
+    wynik = h[0];
+    h[0] = ostatni;
+    _w_dol(h, 0);
+    return wynik;
+}
+
+## Przekształca listę w kopiec (w miejscu).
+fun heapify(h: list) {
+    i = len(h) // 2 - 1;
+    while i >= 0 { _w_dol(h, i); i -= 1; }
+}
+
+## Dodaje `x`, a potem zdejmuje najmniejszy element (szybsze niż push + pop).
+fun heappushpop(h: list, x) {
+    if h and h[0] < x { (x, h[0]) = (h[0], x); _w_dol(h, 0); }
+    return x;
+}
+
+## Zdejmuje najmniejszy element i dodaje `x`.
+fun heapreplace(h: list, x) {
+    if not h { raise IndexError("heapreplace() na pustym kopcu"); }
+    wynik = h[0];
+    h[0] = x;
+    _w_dol(h, 0);
+    return wynik;
+}
+
+## `n` najmniejszych elementów (rosnąco).
+fun nsmallest(n: int, elementy, key = none) { return sorted(list(elementy), key = key)[:n]; }
+
+## `n` największych elementów (malejąco).
+fun nlargest(n: int, elementy, key = none) { return sorted(list(elementy), key = key, reverse = true)[:n]; }
+
+## Scala posortowane ciągi w jedną posortowaną listę.
+fun merge(*ciagi) {
+    h = [];
+    for nr in range(len(ciagi)) {
+        c = list(ciagi[nr]);
+        if c { heappush(h, (c[0], nr, 0, c)); }
+    }
+    wynik = [];
+    while h {
+        (wartosc, nr, poz, c) = heappop(h);
+        wynik.append(wartosc);
+        if poz + 1 < len(c) { heappush(h, (c[poz + 1], nr, poz + 1, c)); }
+    }
+    return wynik;
+}
+
+test "heapq" {
+    h = [];
+    for x in [5, 1, 8, 3, 9, 2] { heappush(h, x); }
+    assert([heappop(h) for i in range(6)] == [1, 2, 3, 5, 8, 9]);
+    d = [9, 4, 7, 1, 8];
+    heapify(d);
+    assert(d[0] == 1 and heappushpop(d, 0) == 0 and heapreplace(d, 10) == 1 and d[0] == 4);
+    assert(nsmallest(2, [5, 1, 4]) == [1, 4] and nlargest(2, [5, 1, 4]) == [5, 4] and merge([1, 4, 7], [2, 3, 9]) == [1, 2, 3, 4, 7, 9]);
+    zadania = [];
+    heappush(zadania, (2, "b")); heappush(zadania, (1, "a"));
+    assert(heappop(zadania) == (1, "a"));
+}
