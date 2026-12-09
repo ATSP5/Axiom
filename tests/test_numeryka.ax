@@ -38,7 +38,9 @@ print("deriv", derivative(x => x ^ 3, 2.0), derivative(sin, 0.0, n = 2));
 xs = [0, 1, 2, 3, 4]; ys = [0, 1, 4, 9, 16];
 print("spline", spline(xs, ys, 2.5), spline(xs, ys, [0.5, 3.5]), "pchip", pchip(xs, ys, 2.5));
 print("interp2", interp2([0, 1], [0, 1], mat[0, 1; 2, 3], 0.5, 0.5));
-print("norm", normpdf(0), normcdf(1.96), norminv(0.975), tcdf(2.0, 10), chi2cdf(3.84, 1), binopdf(3, 10, 0.5), poisscdf(2, 3));
+# zaokrąglenie do 12 miejsc: ostatnie cyfry zależą od biblioteki matematycznej (MSVC / glibc / libc++)
+print("norm", round(normpdf(0), 12), round(normcdf(1.96), 12), round(norminv(0.975), 12), round(tcdf(2.0, 10), 12),
+      round(chi2cdf(3.84, 1), 12), round(binopdf(3, 10, 0.5), 12), round(poisscdf(2, 3), 12));
 print("stat", quantile([1, 2, 3, 4, 5], 0.25), prctile([1, 2, 3, 4, 5], 90), mode([1, 2, 2, 3]), cov([1, 2, 3, 4], [2, 4, 6, 9]), corrcoef([1, 2, 3, 4], [2, 4, 6, 9]));
 print("ttest", ttest([5.1, 4.9, 5.6, 5.8, 6.0, 5.3], 5), ttest2([1, 2, 3, 4, 5], [2, 4, 6, 8, 10]));
 print("linreg", linregress([1, 2, 3, 4, 5], [2.1, 3.9, 6.2, 7.8, 10.1]));

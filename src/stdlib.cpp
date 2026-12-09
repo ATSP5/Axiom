@@ -11,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <random>
 #include <regex>
 #include <thread>
@@ -845,6 +846,63 @@ const std::chrono::time_zone* zoneOf(Interp& I, const std::string& key) {
     cache[key] = z;
     return z;
 }
+#elif !defined(_WIN32)
+// Bez std::chrono::tzdb (GCC < 14, libc++ na macOS): systemowa baza stref POSIX (/usr/share/zoneinfo)
+// przez TZ=<strefa> + localtime_r. Zmiana TZ dotyczy całego procesu, więc chroni ją mutex, a po
+// odczycie przywracana jest poprzednia wartość.
+#define AX_TZPOSIX 1
+std::mutex g_tzMutex;
+struct TzInfo { int64_t off; std::string abbrev; };
+TzInfo posixZoneInfo(const std::string& key, int64_t utcSec) {
+    std::lock_guard<std::mutex> lk(g_tzMutex);
+    const char* old = std::getenv("TZ");
+    std::string saved = old ? old : "";
+    setenv("TZ", key.c_str(), 1);
+    tzset();
+    std::time_t t = (std::time_t)utcSec;
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    TzInfo r{(int64_t)tm.tm_gmtoff, tm.tm_zone ? tm.tm_zone : ""};
+    if (old) setenv("TZ", saved.c_str(), 1); else unsetenv("TZ");
+    tzset();
+    return r;
+}
+std::vector<std::filesystem::path> zoneinfoDirs() {
+    std::vector<std::filesystem::path> d;
+    if (const char* e = std::getenv("TZDIR")) d.push_back(e);
+    for (const char* p : {"/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"}) d.push_back(p);
+    return d;
+}
+bool isTzifFile(const std::filesystem::path& p) {
+    FILE* f = std::fopen(p.string().c_str(), "rb");
+    if (!f) return false;
+    char m[4] = {};
+    size_t n = std::fread(m, 1, 4, f);
+    std::fclose(f);
+    return n == 4 && std::memcmp(m, "TZif", 4) == 0;
+}
+bool posixZoneExists(const std::string& key) {
+    if (key.empty() || key[0] == '/' || key.find("..") != std::string::npos) return false;
+    for (auto& d : zoneinfoDirs()) if (isTzifFile(d / key)) return true;
+    return false;
+}
+// czas ścienny -> przesunięcie: kandydaci to przesunięcia z okolicy (±2 dni); poprawne jest takie o,
+// dla którego czas UTC (ścienny - o) ma właśnie przesunięcie o. Dwa poprawne — godzina powtórzona
+// (fold wybiera wcześniejszą albo późniejszą), żadne — godzina pominięta (wariant sprzed zmiany).
+TzInfo posixLocalInfo(const std::string& key, int64_t wallSec, int fold) {
+    TzInfo before = posixZoneInfo(key, wallSec - 2 * 86400), after = posixZoneInfo(key, wallSec + 2 * 86400);
+    std::vector<TzInfo> ok;
+    for (const TzInfo& c : {before, posixZoneInfo(key, wallSec), after}) {
+        bool seen = false;
+        for (auto& o : ok) seen = seen || o.off == c.off;
+        if (seen) continue;
+        TzInfo r = posixZoneInfo(key, wallSec - c.off);
+        if (r.off == c.off) ok.push_back(r);
+    }
+    if (ok.empty()) return fold ? after : before;
+    std::sort(ok.begin(), ok.end(), [](const TzInfo& a, const TzInfo& b) { return a.off > b.off; });   // wcześniejsza chwila UTC pierwsza
+    return fold && ok.size() > 1 ? ok[1] : ok[0];
+}
 #endif
 
 // "+01:00" (colon) albo "+0100"; sekundy tylko gdy niezerowe
@@ -883,6 +941,12 @@ int64_t tzOffset(Interp& I, const Value& tz, int64_t micros, bool isUtc, std::st
         const sys_info& inf = fold && li.result != local_info::unique ? li.second : li.first;
         if (name) *name = inf.abbrev;
         return inf.offset.count();
+#elif defined(AX_TZPOSIX)
+        std::string key = I.str(F(tz, "key"));
+        int64_t s = floorDiv(micros, 1000000);
+        TzInfo inf = isUtc ? posixZoneInfo(key, s) : posixLocalInfo(key, s, fold);
+        if (name) *name = inf.abbrev;
+        return inf.off;
 #else
         I.raise("NotImplementedError", "ZoneInfo: ta wersja biblioteki C++ nie ma bazy stref czasowych (std::chrono::tzdb)");
 #endif
@@ -963,6 +1027,8 @@ Value ziCtor(Interp& I, Value, Args& a) {
     std::string key = argStr(I, a, 0, "ZoneInfo");
 #ifdef AX_TZDB
     zoneOf(I, key);
+#elif defined(AX_TZPOSIX)
+    if (key != "UTC" && !posixZoneExists(key)) I.raise("KeyError", "ZoneInfo: nieznana strefa czasowa '" + key + "' (np. 'Europe/Warsaw', 'UTC')");
 #else
     I.raise("NotImplementedError", "ZoneInfo: ta wersja biblioteki C++ nie ma bazy stref czasowych (std::chrono::tzdb)");
 #endif
@@ -977,6 +1043,23 @@ Value ziAvailable(Interp& I, Value, Args& a) {
     try {
         for (auto& z : std::chrono::get_tzdb().zones) names.push_back(mkStr(std::string(z.name())));
     } catch (std::exception& e) { I.raise("OSError", std::string("available_timezones(): ") + e.what()); }
+#elif defined(AX_TZPOSIX)
+    namespace fs = std::filesystem;
+    for (auto& dir : zoneinfoDirs()) {
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) continue;
+        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+            if (ec) break;
+            std::string rel = it->path().lexically_relative(dir).generic_string();
+            if (it->is_directory(ec)) {
+                if (rel == "posix" || rel == "right") it.disable_recursion_pending();   // kopie bazy w innym formacie
+                continue;
+            }
+            if (rel == "localtime" || rel == "posixrules" || rel == "Factory" || rel.find('.') != std::string::npos) continue;
+            if (isTzifFile(it->path())) names.push_back(mkStr(rel));
+        }
+        if (!names.empty()) break;
+    }
 #endif
     auto set = std::make_shared<SetObj>();
     for (auto& n : names) set->d.set(n, Value());

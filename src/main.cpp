@@ -16,6 +16,9 @@
 #else
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace ax {
@@ -850,9 +853,32 @@ int wmain(int argc, wchar_t** wargv) {
     return rc;
 }
 #else
+// pełna ścieżka uruchomionego programu (sys.executable, axiom build)
+static std::string selfExePath(const char* argv0) {
+    std::error_code ec;
+#if defined(__APPLE__)
+    char buf[4096];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0) {
+        auto p = std::filesystem::canonical(buf, ec);
+        if (!ec) return p.string();
+    }
+#elif defined(__linux__)
+    auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p.string();
+#endif
+    std::string a = argv0 ? argv0 : "";
+    if (a.find('/') != std::string::npos) {
+        auto q = std::filesystem::absolute(a, ec);
+        if (!ec) return q.string();
+    }
+    return a;
+}
+
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
-    std::string exe = argv[0];
+    std::string exe = selfExePath(argv[0]);
+    g_selfExe = exe;
     size_t s = exe.find_last_of('/');
     int rc = realMain(args, s == std::string::npos ? "" : exe.substr(0, s));
     std::fflush(stdout);

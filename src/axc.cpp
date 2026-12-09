@@ -4,6 +4,7 @@
 #include "interp.h"
 #include "parser.h"
 #include "tools.h"
+#include <cmath>
 #include <cstring>
 
 namespace ax {
