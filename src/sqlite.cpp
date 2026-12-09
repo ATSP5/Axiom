@@ -1,6 +1,6 @@
 // Axiom — moduł sqlite3 (alias sqlite): baza SQLite jak sqlite3 w Pythonie.
 // Biblioteka SQLite jest ładowana z systemu przy pierwszym imporcie, bez dołączania jej do Axiom:
-// Windows: sqlite3.dll (obok programu / w PATH), a gdy jej brak — systemowa winsqlite3.dll (Windows 10+);
+// Windows: sqlite3.dll (z katalogu programu), a gdy jej brak — systemowa winsqlite3.dll (Windows 10+);
 // Linux: libsqlite3.so.0; macOS: libsqlite3.dylib.
 //
 //   import sqlite3;
@@ -72,7 +72,10 @@ struct Api {
 
 void* openLib(const char* name) {
 #ifdef _WIN32
-    return (void*)LoadLibraryA(name);
+    // sqlite3.dll tylko z katalogu programu, winsqlite3.dll tylko z System32: nie z PATH ani katalogu
+    // roboczego, gdzie bywają niezgodne kopie (np. z innych narzędzi) albo podstawione biblioteki
+    DWORD flags = std::strcmp(name, "winsqlite3.dll") == 0 ? LOAD_LIBRARY_SEARCH_SYSTEM32 : LOAD_LIBRARY_SEARCH_APPLICATION_DIR;
+    return (void*)LoadLibraryExA(name, nullptr, flags);
 #else
     return dlopen(name, RTLD_NOW);
 #endif
@@ -131,6 +134,9 @@ void loadApi(Interp& I) {
     get(g_api.libversion, "sqlite3_libversion");
     get(g_api.stmt_readonly, "sqlite3_stmt_readonly");
     if (!ok) I.raise("ImportError", "sqlite3: biblioteka " + g_api.from + " nie ma wymaganych funkcji (zbyt stara wersja SQLite)");
+    // wymagane, gdy biblioteka jest zbudowana z SQLITE_OMIT_AUTOINIT; w pozostałych nieszkodliwe
+    if (auto init = reinterpret_cast<int (*)()>(sym(lib, "sqlite3_initialize")))
+        if (init() != SQ_OK) I.raise("ImportError", "sqlite3: nie udało się zainicjować biblioteki " + g_api.from);
     g_api.loaded = true;
 }
 

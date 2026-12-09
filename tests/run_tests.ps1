@@ -66,16 +66,18 @@ foreach ($c in $cases) {
         $fail++
         Write-Host "BŁĄD      $($t.Name)" -ForegroundColor Red
         $a = $actual -split "`n"; $e = $expected -split "`n"
+        $diffs = @()
         for ($i = 0; $i -lt [Math]::Max($a.Count, $e.Count); $i++) {
             if ($a[$i] -ne $e[$i]) {
-                Write-Host "  linia $($i+1):`n    oczekiwano: $($e[$i])`n    otrzymano:  $($a[$i])"
-                # w GitHub Actions: adnotacja widoczna w podsumowaniu przebiegu (bez otwierania logu)
-                if ($env:GITHUB_ACTIONS) {
-                    $msg = "linia $($i+1): oczekiwano: $($e[$i]) | otrzymano: $($a[$i]) | dalej: $(($a[($i+1)..([Math]::Min($i+4, $a.Count-1))]) -join ' / ')"
-                    Write-Host "::error title=$($t.Name)::$($msg -replace '%', '%25' -replace "`r", '' -replace "`n", ' ')"
-                }
-                break
+                if ($diffs.Count -eq 0) { Write-Host "  linia $($i+1):`n    oczekiwano: $($e[$i])`n    otrzymano:  $($a[$i])" }
+                $diffs += "linia $($i+1): oczekiwano: $($e[$i]) | otrzymano: $($a[$i])"
+                if ($diffs.Count -ge 6) { break }
             }
+        }
+        # w GitHub Actions: adnotacja widoczna w podsumowaniu przebiegu (bez otwierania logu)
+        if ($env:GITHUB_ACTIONS) {
+            $msg = ($diffs -join ' || ') -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=$($t.Name)::$msg"
         }
     }
 }

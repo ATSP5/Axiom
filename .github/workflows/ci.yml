@@ -23,8 +23,30 @@ jobs:
       - name: Budowanie (Linux / macOS, CMake)
         if: runner.os != 'Windows'
         run: |
+          set -o pipefail
           cmake -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j 4
+          # błędy kompilacji jako adnotacje (widoczne w podsumowaniu przebiegu bez otwierania logu)
+          if ! cmake --build build -j 4 2>&1 | tee build.log; then
+            grep -E 'error' build.log | sort -u | head -20 | sed 's/^/::error title=kompilacja::/'
+            exit 1
+          fi
+
+      - name: Diagnostyka środowiska
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }
+          if ($IsWindows) {
+            $dll = (where.exe sqlite3.dll 2>$null) -join ', '
+            Write-Host "::notice title=sqlite3.dll w PATH::$(if ($dll) { $dll } else { 'brak' })"
+          }
+          if (Test-Path $exe) {
+            $diag = Join-Path ([IO.Path]::GetTempPath()) "diag.ax"
+            Set-Content $diag 'print(jit_backends()); import sqlite3; print(sqlite3.library, sqlite3.sqlite_version);'
+            $info = & $exe $diag 2>&1
+            Write-Host "::notice title=axiom: sqlite / jit::$(($info | Out-String) -replace "`r?`n", ' | ')"
+          }
 
       - name: Testy
         shell: pwsh

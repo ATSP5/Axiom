@@ -1,4 +1,13 @@
 A = mat[4, 3, 2; 1, 3, 1; 2, 1, 5];
+# r(): zaokrąglenie do 10 miejsc — ostatnie cyfry wyników iteracyjnych zależą od procesora i biblioteki
+# matematycznej (MSVC / glibc / libc++), a test sprawdza algorytm, nie szum zmiennoprzecinkowy
+fun r(v) {
+    if isinstance(v, float) { return round(v, 10); }
+    if isinstance(v, tuple) { return tuple([r(x) for x in v]); }
+    if isinstance(v, list) { return [r(x) for x in v]; }
+    return v;
+}
+
 (L, U, P) = lu(A);
 print("lu", norm(P * A - L * U) < 1e-12);
 (Q, R) = qr(mat[1, 2; 3, 4; 5, 6]);
@@ -10,7 +19,7 @@ B = mat[1, 2, 3; 4, 5, 6];
 (Us, s, V) = svd(B);
 print("svd", s, norm(Us * diag(s) * V.T - B) < 1e-12);
 print("pinv", pinv(B));
-print("cond", cond(A), "rank-null", null(mat[1, 2; 2, 4]));
+print("cond", r(cond(A)), "rank-null", null(mat[1, 2; 2, 4]));
 print("eigvals", eigvals(mat[0, 1; -2, -3]), eigvals(mat[0, -1; 1, 0]), eigvals(A));
 print("expm", expm(mat[0, 1; -1, 0]));
 print("sqrtm", sqrtm(mat[4, 0; 0, 9]), "logm", logm(expm(mat[0.1, 0.2; 0.3, 0.4])));
@@ -29,22 +38,22 @@ print("ode45", abs(Y[-1, 0] - 0.36787944117) < 1e-6, t.size < 60);
 print("ode sys", Y2.shape, abs(Y2[2, 0] - 1) < 1e-5, abs(Y2[4, 0]) < 1e-5);
 (t3, Y3) = rk4((t, y) => -2 * y, [0, 1], 1.0, 200);
 print("rk4", abs(Y3[-1, 0] - 0.1353352832) < 1e-8);
-print("fzero", fzero(x => x ^ 3 - 2, 1), fzero(x => cos(x) - x, [0, 1]));
-print("fminbnd", fminbnd(x => (x - 2) ^ 2 + 1, 0, 5));
+print("fzero", r(fzero(x => x ^ 3 - 2, 1)), r(fzero(x => cos(x) - x, [0, 1])));
+print("fminbnd", r(fminbnd(x => (x - 2) ^ 2 + 1, 0, 5)));
 (xm, fm) = fminsearch(p => (1 - p[0]) ^ 2 + 100 * (p[1] - p[0] ^ 2) ^ 2, [-1.2, 1]);
 print("fminsearch", abs(xm[0] - 1) < 1e-4, abs(xm[1] - 1) < 1e-4, fm < 1e-8);
-print("integral", integral(x => x ^ 2, 0, 3), integral(x => exp(-x ^ 2), -inf, inf), integral2((x, y) => x * y, 0, 1, 0, 2));
-print("deriv", derivative(x => x ^ 3, 2.0), derivative(sin, 0.0, n = 2));
+print("integral", r(integral(x => x ^ 2, 0, 3)), r(integral(x => exp(-x ^ 2), -inf, inf)), r(integral2((x, y) => x * y, 0, 1, 0, 2)));
+print("deriv", r(derivative(x => x ^ 3, 2.0)), r(derivative(sin, 0.0, n = 2)));
 xs = [0, 1, 2, 3, 4]; ys = [0, 1, 4, 9, 16];
-print("spline", spline(xs, ys, 2.5), spline(xs, ys, [0.5, 3.5]), "pchip", pchip(xs, ys, 2.5));
+print("spline", spline(xs, ys, 2.5), spline(xs, ys, [0.5, 3.5]), "pchip", r(pchip(xs, ys, 2.5)));
 print("interp2", interp2([0, 1], [0, 1], mat[0, 1; 2, 3], 0.5, 0.5));
 # zaokrąglenie do 12 miejsc: ostatnie cyfry zależą od biblioteki matematycznej (MSVC / glibc / libc++)
 print("norm", round(normpdf(0), 12), round(normcdf(1.96), 12), round(norminv(0.975), 12), round(tcdf(2.0, 10), 12),
       round(chi2cdf(3.84, 1), 12), round(binopdf(3, 10, 0.5), 12), round(poisscdf(2, 3), 12));
-print("stat", quantile([1, 2, 3, 4, 5], 0.25), prctile([1, 2, 3, 4, 5], 90), mode([1, 2, 2, 3]), cov([1, 2, 3, 4], [2, 4, 6, 9]), corrcoef([1, 2, 3, 4], [2, 4, 6, 9]));
-print("ttest", ttest([5.1, 4.9, 5.6, 5.8, 6.0, 5.3], 5), ttest2([1, 2, 3, 4, 5], [2, 4, 6, 8, 10]));
-print("linreg", linregress([1, 2, 3, 4, 5], [2.1, 3.9, 6.2, 7.8, 10.1]));
-print("erf", erf(0.5), gamma(5), beta(2, 3), gammainc(1.0, 2));
+print("stat", quantile([1, 2, 3, 4, 5], 0.25), prctile([1, 2, 3, 4, 5], 90), mode([1, 2, 2, 3]), r(cov([1, 2, 3, 4], [2, 4, 6, 9])), r(corrcoef([1, 2, 3, 4], [2, 4, 6, 9])));
+print("ttest", r(ttest([5.1, 4.9, 5.6, 5.8, 6.0, 5.3], 5)), r(ttest2([1, 2, 3, 4, 5], [2, 4, 6, 8, 10])));
+print("linreg", r(linregress([1, 2, 3, 4, 5], [2.1, 3.9, 6.2, 7.8, 10.1])));
+print("erf", r(erf(0.5)), r(gamma(5)), r(beta(2, 3)), r(gammainc(1.0, 2)));
 save_npy("_t.npy", mat[1, 2; 3, 4.5]); print(load_npy("_t.npy"));
 writematrix(mat[1, 2; 3, 4.5], "_t.csv"); print(readmatrix("_t.csv"), mldivide(A, [1, 2, 3]));
 import os; os.remove("_t.npy"); os.remove("_t.csv");

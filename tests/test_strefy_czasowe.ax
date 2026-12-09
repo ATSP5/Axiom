@@ -11,12 +11,15 @@ print(repr(d));
 print(d.timestamp(), datetime.fromtimestamp(d.timestamp(), UTC));
 
 # ZoneInfo: zima / lato, skróty, %z %Z
+# Skróty nazw stref na Windows pochodzą z ICU i zależą od języka systemu: polski daje CET / CEST,
+# angielski GMT+1 / GMT+2 (ta sama strefa i przesunięcie). Test traktuje oba warianty jednakowo.
+fun skrot(s) { return s.replace("GMT+1", "CET").replace("GMT+2", "CEST"); }
 waw = ZoneInfo("Europe/Warsaw");
 print(waw, repr(waw));
 zima = datetime(2026, 1, 15, 12, 0, tzinfo = waw);
 lato = datetime(2026, 7, 15, 12, 0, tzinfo = waw);
-print(zima.isoformat(), zima.tzname(), lato.isoformat(), lato.tzname());
-print(lato.strftime("%Y-%m-%d %H:%M %z %Z"));
+print(zima.isoformat(), skrot(zima.tzname()), lato.isoformat(), skrot(lato.tzname()));
+print(skrot(lato.strftime("%Y-%m-%d %H:%M %z %Z")));
 
 # przeliczanie stref
 ny = ZoneInfo("America/New_York");
@@ -28,9 +31,9 @@ przed = datetime(2026, 3, 29, 1, 30, tzinfo = waw);
 print(przed + timedelta(hours = 1), (przed + timedelta(hours = 1)).utcoffset());
 po = datetime(2026, 3, 29, 3, 30, tzinfo = waw);
 print(po - przed);                                    # 1 godzina w UTC
-print(datetime(2026, 10, 25, 2, 30, tzinfo = waw).tzname());   # niejednoznaczna godzina: CEST (fold = 0)
+print(skrot(datetime(2026, 10, 25, 2, 30, tzinfo = waw).tzname()));   # niejednoznaczna godzina: CEST (fold = 0)
 print(datetime(2026, 10, 25, 1, 0, tzinfo = UTC).astimezone(waw), datetime(2026, 10, 25, 0, 30, tzinfo = UTC).astimezone(waw));
-print(repr(datetime(2026, 10, 25, 1, 0, tzinfo = UTC).astimezone(waw)), datetime(2026, 10, 25, 2, 30, tzinfo = waw, fold = 1).tzname());
+print(repr(datetime(2026, 10, 25, 1, 0, tzinfo = UTC).astimezone(waw)), skrot(datetime(2026, 10, 25, 2, 30, tzinfo = waw, fold = 1).tzname()));
 
 # fromisoformat ze strefą, replace(tzinfo)
 e = datetime.fromisoformat("2026-11-26T10:00:00+05:30");
