@@ -1,4 +1,11 @@
 // Axiom — współprogramy na włóknach.
+#if defined(__APPLE__)
+// macOS: <ucontext.h> wymaga _XOPEN_SOURCE (inaczej #error), a _DARWIN_C_SOURCE przywraca MAP_ANONYMOUS
+// i MAP_NORESERVE z <sys/mman.h>, które _XOPEN_SOURCE ukrywa. Musi być przed pierwszym nagłówkiem systemowym.
+#define _XOPEN_SOURCE 600
+#define _DARWIN_C_SOURCE 1
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"   // ucontext jest na macOS oznaczony jako przestarzały
+#endif
 #include "coro.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
