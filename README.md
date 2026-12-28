@@ -110,8 +110,8 @@ Dependencies are `net`, `db`, `fs`, `proc`, `env` and `ffi`. `axiom needs file.a
 and as another argument, changing a collection inside the loop that iterates over it, using a closed file or
 freed `ffi` memory, and `ffi.alloc` without `ffi.free`.
 
-It is not a proof of safety. Axiom is dynamically typed, so the checker does not see changes made through an
-alias stored in a field or collection. Methods called on objects of unknown type are checked for `needs` at run
+It follows aliases stored in fields and collections (`box = [xs]; box[0].append(1)` counts as changing `xs`), but
+it is not a proof of safety: Axiom is dynamically typed, and unclear cases are not reported. Methods called on objects of unknown type are checked for `needs` at run
 time (`NeedsError`). Console output, time and random numbers are not tracked.
 
 ```axiom
@@ -153,11 +153,11 @@ CPython's time (geometric mean):
 | float loop | 0.55× | dictionaries | 1.3× |
 | integer loop | 0.8× | strings | 1.3–1.4× |
 | sorting, comprehensions | 0.9× | objects | 1.6–2.1× |
-| matrix product on lists | 1.2× | recursive calls | 1.7–1.9× |
+| matrix product on lists | 1.2× | recursive calls | 1.9–2.3× |
 | prime sieve | 1.3× | | |
 
-Generators and property access are not in that set and are 3–4 times slower than in CPython. Exceptions are tens
-of times slower: raising and catching one costs a few microseconds. Run it yourself:
+Not in that set: generators take about 1.2× CPython's time, properties with a body 1.5–2×, and raising and
+catching an exception 2–2.5× (about 0.25 µs). Run it yourself:
 `powershell -ExecutionPolicy Bypass -File bench/run.ps1`.
 
 ## GPU (NVIDIA CUDA)
@@ -182,13 +182,29 @@ The compiled kernel is cached in `.axcache/`, and later runs on the same card mo
 Without a card, launching a kernel or creating a buffer raises `CudaError`; `cuda.is_available()` tells you in
 advance.
 
-- Kernels accept numbers, `bool` and `buffer<T>` (`f32`, `f64`, `i32`, `i64`, `u8`), and can call other typed functions.
+- Kernels accept numbers, `bool`, `buffer<T>` and `tensor<T, ?, ?>` (`f32`, `f64`, `i32`, `i64`, `u8`), and can call
+  other typed functions.
 - `gpu` has thread and block ids, `sync_threads()`, `shared<T, N>()` and `atomic_add` / `atomic_min` / `atomic_max`.
 - Errors come back as exceptions: an index out of range in a kernel raises `IndexError` at `await`.
 - `+ - * /` round exactly as on the CPU. `@cuda(fast = true)` trades that for speed, and `check = false`
   removes index checks.
+- `cuda.stream()` runs kernels side by side. Kernels in different streams that share data still run in launch order.
+- Several cards: `buffer<f32>(n, device = 1)`, `x.to(1)`, `cuda.stream(device = 1)`. A kernel runs where its data are.
+  Tested only with virtual cards (`AXIOM_CUDA_VIRTUAL=2`), not on a machine with two GPUs.
 
-[examples/cuda.ax](examples/cuda.ax) draws a Mandelbrot set. The same computation at
+Tensors run the same code on the CPU and on the card:
+
+```axiom
+x = tensor.randn<f32>(200_000, 3, device = gpu);          # leave out `device` for the CPU
+y = x @ tensor<f32>([2.0, -1.0, 0.5], device = gpu);
+print(y.mean(), (y > 0).sum(), x[:10, 0].to_list());
+```
+
+They have views, broadcasting, reductions by axis, and shapes in types (`tensor<f32, 3, ?>`, checked at run time).
+Mixing devices is an error; nothing is moved or computed elsewhere silently.
+
+See [tensory.ax](examples/tensory.ax), [cuda_redukcja.ax](examples/cuda_redukcja.ax) and
+[cuda_strumienie.ax](examples/cuda_strumienie.ax). [cuda.ax](examples/cuda.ax) draws a Mandelbrot set. The same computation at
 2048×2048 with up to 1000 iterations took 42 ms on an
 RTX 5070 Laptop GPU and 150 ms with `@jit` on all cores of a Ryzen 9 8940HX. Tested only on that card, under Windows.
 
@@ -219,7 +235,7 @@ breakpoints. The extension looks for `bin\axiom.exe` in the open folder; elsewhe
 
 ## Not there yet
 
-- GPU: `tensor`, custom CUDA streams, several cards, queries on the GPU, and cards from other vendors.
+- GPU: queries on the GPU, structs in kernels, and cards from other vendors.
 - Bytecode VM and an LLVM JIT for whole programs.
 - Interpreted code runs on one thread, including tasks and `.par()` queries. `parallel for` uses several cores
   only inside `@jit` functions.

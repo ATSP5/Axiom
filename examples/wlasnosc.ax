@@ -1,0 +1,46 @@
+## Własność (mut, move) i zależności (needs). Błędy z komentarzy zgłasza `axiom check` przed uruchomieniem programu.
+
+# parametr bez oznaczenia jest tylko pożyczony do odczytu
+fun(int) suma(xs: List<int>) {
+    # xs.append(0);                       # błąd: zadeklaruj mut xs
+    # kopia = [xs]; kopia[0].append(0);   # też błąd: to nadal ten sam obiekt
+    return sum(xs);
+}
+
+# mut: funkcja może zmienić obiekt wywołującego
+fun dopisz(mut xs: List<int>, x: int) { xs.append(x); }
+
+# move: funkcja przejmuje obiekt, wywołujący nie może go już użyć
+class Koszyk {
+    private pozycje: List<int>;
+    con(move pozycje: List<int>) { this.pozycje = pozycje; }
+    met(int) razem() { return sum(pozycje); }
+}
+
+liczby: List<int> = [1, 2, 3];
+dopisz(liczby, 4);
+print("suma:", suma(liczby));
+
+koszyk = Koszyk(move liczby);
+print("w koszyku:", koszyk.razem());
+# print(liczby);                          # błąd: 'liczby' oddano w poprzednim wierszu
+
+# zmiana kolekcji w pętli, która po niej przechodzi, też jest błędem — przejdź po kopii
+wyniki = [3, -1, 7, -5];
+for x in list(wyniki) { if x < 0 { wyniki.remove(x); } }
+print(wyniki);
+
+# needs: funkcja, która korzysta z plików, sieci, bazy, procesów, środowiska albo C, mówi o tym w nagłówku
+import tempfile;
+import os;
+fun zapisz(nazwa: str, tekst: str) needs fs {
+    with open(nazwa, "w") as f { f.write(tekst); }
+}
+fun(str) wczytaj(nazwa: str) needs fs { with open(nazwa) as f { return f.read(); } }
+
+fun main() needs fs, env {          # env: katalog tymczasowy zależy od zmiennych środowiska
+    nazwa = os.path.join(tempfile.gettempdir(), "axiom_przyklad.txt");
+    zapisz(nazwa, "zależności widać w nagłówku");
+    print(wczytaj(nazwa));
+    os.remove(nazwa);
+}

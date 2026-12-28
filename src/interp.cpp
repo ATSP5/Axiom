@@ -31,16 +31,17 @@ std::string Interp::location() const {
 }
 
 Value Interp::makeException(ClassObj* c, const std::string& msg) {
-    Ref cref;
-    for (auto& r : classRefs) if (r.get() == c) { cref = r; break; }
-    auto inst = makeObj<InstanceObj>(c, cref);
-    inst->setField(N("args"), mkTuple({mkStr(msg)}));
-    inst->setField(N("message"), mkStr(msg));
+    static const int args = N("args"), message = N("message");
+    auto inst = makeObj<InstanceObj>(c, Ref(c));
+    Value m = mkStr(msg);
+    inst->fields.reserve(2);
+    inst->fields.emplace_back(args, mkTuple({m}));
+    inst->fields.emplace_back(message, std::move(m));
     return Value::obj(inst);
 }
 
-void Interp::addTrace(Value& exc, const std::string& line) {
-    if (isKind(exc, Kind::Instance)) as<InstanceObj>(exc)->traceback.push_back(line);
+void Interp::addTrace(const Value& exc, const std::string* file, int line, const FuncDecl* fn) {
+    if (isKind(exc, Kind::Instance)) as<InstanceObj>(exc)->traceback.push_back(TraceLine{file, line, fn});
 }
 
 bool Interp::asAttribute(const Value& dec, Value& out) {
@@ -59,27 +60,44 @@ void Interp::notifyRaise(const Value& exc) {
     g_raiseHook = h;
 }
 
-void Interp::raise(const char* clsName, const std::string& msg) {
+Value Interp::fail(const char* clsName, const std::string& msg) {
     auto it = classes.find(clsName);
     ClassObj* c = it != classes.end() ? it->second : cls("RuntimeError");
     Value e = makeException(c, tr(msg));
-    addTrace(e, location());
+    addTrace(e, curFile, curLine);
     if (g_raiseHook) notifyRaise(e);
-    throw AxThrow{e};
+    return failWith(std::move(e));
+}
+
+void Interp::throwPending() {
+    AxThrow t{std::move(pending)};
+    pending = Value();
+    throw t;
+}
+
+void Interp::raise(const char* clsName, const std::string& msg) {
+    (void)fail(clsName, msg);
+    throwPending();
 }
 
 void Interp::raiseValue(Value exc) {
+    (void)failValue(std::move(exc));
+    throwPending();
+}
+
+Value Interp::failValue(Value exc) {
     if (isKind(exc, Kind::Class)) {
         Args a;
-        exc = call(exc, a);
+        exc = callE(exc, a);
+        if (exc.isErr()) return exc;
     }
-    if (!isKind(exc, Kind::Instance) || !as<InstanceObj>(exc)->cls->isSubclassOf(cls("BaseException")))
-        raise("TypeError", "można zgłaszać tylko wyjątki (pochodne BaseException)");
-    auto* inst = as<InstanceObj>(exc);
-    inst->traceback.clear();
-    addTrace(exc, location());
+    static ClassObj* base = cls("BaseException");
+    if (!isKind(exc, Kind::Instance) || !as<InstanceObj>(exc)->cls->isSubclassOf(base))
+        return fail("TypeError", "można zgłaszać tylko wyjątki (pochodne BaseException)");
+    as<InstanceObj>(exc)->traceback.clear();
+    addTrace(exc, curFile, curLine);
     if (g_raiseHook) notifyRaise(exc);
-    throw AxThrow{exc};
+    return failWith(std::move(exc));
 }
 
 std::string Interp::formatException(const Value& exc) {
@@ -91,7 +109,11 @@ std::string Interp::formatException(const Value& exc) {
             if (!c->isNone()) out += formatException(*c) + "\n" + tr("Powyższy wyjątek był bezpośrednią przyczyną następującego:") + "\n\n";
         }
         out += tr("Ślad wywołań (najnowsze na końcu):") + "\n";
-        for (auto it = inst->traceback.rbegin(); it != inst->traceback.rend(); ++it) out += "  " + tr(*it) + "\n";
+        for (auto it = inst->traceback.rbegin(); it != inst->traceback.rend(); ++it) {
+            std::string l = (it->file ? *it->file : std::string("<?>")) + ":" + std::to_string(it->line);
+            if (it->fn) l += " (wywołanie " + it->fn->name + ")";
+            out += "  " + tr(l) + "\n";
+        }
         std::string m = str(exc);
         out += inst->cls->name + (m.empty() ? "" : ": " + m);
         return out;
@@ -304,13 +326,13 @@ void Interp::assignTarget(Node* t, const Value& v, const EnvRef& env, bool defin
                     if (key.i >= 0 && key.i < (int64_t)items.size()) { items[(size_t)key.i] = v; return; }
                 }
                 setItem(obj, key, v);
-            } else if (t->list.size() == 1 && isKind(obj, Kind::Matrix)) {
+            } else if (t->list.size() == 1 && (isKind(obj, Kind::Matrix) || isTensor(obj))) {
                 Node* sn = t->list[0];
                 auto sl = makeObj<SliceObj>();
                 if (sn->a) sl->lo = eval(sn->a, env);
                 if (sn->b) sl->hi = eval(sn->b, env);
                 if (sn->c) sl->step = eval(sn->c, env);
-                matrixSetItem(*this, obj, Value::obj(sl), v);
+                setItem(obj, Value::obj(sl), v);
             } else if (t->list.size() == 1) {
                 Node* sl = t->list[0];
                 if (!isKind(obj, Kind::List)) raise("TypeError", "przypisanie do wycinka wymaga listy");
@@ -388,66 +410,71 @@ Sig Interp::execBlock(Node* blk, const EnvRef& env, bool newScope) {
     Sig r;
     try {
         r = execStatements(blk, e);
+    } catch (AxThrow& ex) {
+        pending = ex.exc;
+        r = Sig::Raise;
     } catch (...) {
         deferStack.pop_back();
-        Value saved = retVal;
-        for (auto it = defers.rbegin(); it != defers.rend(); ++it) eval(it->first, it->second);
-        retVal = saved;
+        runDefers(defers);
         throw;
     }
     deferStack.pop_back();
-    if (!defers.empty()) {
-        Value saved = retVal;
-        for (auto it = defers.rbegin(); it != defers.rend(); ++it) eval(it->first, it->second);
-        retVal = saved;
-    }
+    runDefers(defers);
     return r;
 }
 
-Value Interp::blockValue(Node* blk, const EnvRef& env) {
+// Wyrażenia defer, od ostatniego; wynik funkcji i zgłoszony wyjątek przetrwają ich wykonanie.
+void Interp::runDefers(const std::vector<std::pair<Node*, EnvRef>>& defers) {
+    if (defers.empty()) return;
+    Value savedRet = retVal, savedExc = std::move(pending);
+    for (auto it = defers.rbegin(); it != defers.rend(); ++it) eval(it->first, it->second);
+    retVal = savedRet;
+    pending = std::move(savedExc);
+}
+
+Value Interp::blockValueE(Node* blk, const EnvRef& env) {
     EnvRef e = newEnv(env);
     std::vector<std::pair<Node*, EnvRef>> defers;
     deferStack.push_back(&defers);
-    Value result;
-    auto runDefers = [&]() {
-        Value saved = retVal;
-        for (auto it = defers.rbegin(); it != defers.rend(); ++it) eval(it->first, it->second);
-        retVal = saved;
-    };
-    try {
-        size_t n = blk->list.size();
-        for (size_t i = 0; i < n; i++) {
+    auto run = [&]() -> Value {
+        for (size_t i = 0, n = blk->list.size(); i < n; i++) {
             Node* s = blk->list[i];
             if (i + 1 == n && s->k == NK::ExprStmt) {
                 curLine = s->line;
-                result = eval(s->a, e);
-                break;
+                return evalE(s->a, e);
             }
-            if (i + 1 == n && (s->k == NK::If || s->k == NK::Match)) {
-                // ostatnia instrukcja if / match także zwraca wartość
-                if (s->k == NK::Match) {
-                    Sig sg = Sig::None;
-                    result = execMatch(s, e, true, &sg);
-                    if (sg != Sig::None) throw ControlSignal{sg};
-                    break;
-                }
-                bool done = false;
+            if (i + 1 == n && s->k == NK::Match) {      // ostatnia instrukcja if / match także zwraca wartość
+                Sig sg = Sig::None;
+                Value v = execMatchE(s, e, true, &sg);
+                if (!v.isErr() && sg != Sig::None) throw ControlSignal{sg};
+                return v;
+            }
+            if (i + 1 == n && s->k == NK::If) {
                 for (size_t k = 0; k < s->list.size(); k++) {
-                    if (truthy(eval(s->list[k], e))) { result = blockValue(s->list2[k], e); done = true; break; }
+                    Value c = evalE(s->list[k], e);
+                    if (c.isErr()) return c;
+                    if (truthy(c)) return blockValueE(s->list2[k], e);
                 }
-                if (!done && s->c) result = blockValue(s->c, e);
-                break;
+                return s->c ? blockValueE(s->c, e) : Value();
             }
             Sig r = exec(s, e);
+            if (r == Sig::Raise) return Value::err();
             if (r != Sig::None) throw ControlSignal{r};
         }
+        return Value();
+    };
+    Value result;
+    try {
+        result = run();
+    } catch (AxThrow& ex) {
+        result = failWith(ex.exc);
     } catch (...) {
         deferStack.pop_back();
-        runDefers();
+        runDefers(defers);
         throw;
     }
     deferStack.pop_back();
-    runDefers();
+    runDefers(defers);
     return result;
 }
 
@@ -463,9 +490,14 @@ Sig Interp::exec(Node* s, const EnvRef& env) {
 AX_NOINLINE Sig Interp::execAssign(Node* s, const EnvRef& env) {
     if (s->list.size() != 1) return execInner(s, env);
     Node* t = s->list[0];
-    if (t->k == NK::Name) { assignNameAt(t, eval(s->a, env), env); return Sig::None; }
+    if (t->k == NK::Name) {
+        Value v = evalE(s->a, env);
+        if (v.isErr()) return Sig::Raise;
+        assignNameAt(t, std::move(v), env);
+        return Sig::None;
+    }
     if (t->k != NK::Index || t->list.size() != 1 || t->list[0]->k == NK::Slice) return execInner(s, env);
-    Value v = eval(s->a, env);
+    Value v = evalE(s->a, env); if (v.isErr()) return Sig::Raise;
     if (const Value* o = peek(*this, t->a, env)) {
         const Value* k = peek(*this, t->list[0], env);
         if (k && k->isInt() && isKind(*o, Kind::List) && !as<ListObj>(*o)->elem) {
@@ -473,8 +505,8 @@ AX_NOINLINE Sig Interp::execAssign(Node* s, const EnvRef& env) {
             if (k->i >= 0 && k->i < (int64_t)items.size()) { items[(size_t)k->i] = std::move(v); return Sig::None; }
         }
     }
-    Value obj = eval(t->a, env);
-    Value key = eval(t->list[0], env);
+    Value obj = evalE(t->a, env); if (obj.isErr()) return Sig::Raise;
+    Value key = evalE(t->list[0], env); if (key.isErr()) return Sig::Raise;
     if (key.isInt() && isKind(obj, Kind::List) && !as<ListObj>(obj)->elem) {
         auto& items = as<ListObj>(obj)->items;
         if (key.i >= 0 && key.i < (int64_t)items.size()) { items[(size_t)key.i] = std::move(v); return Sig::None; }
@@ -490,10 +522,11 @@ AX_NOINLINE Sig Interp::execAugAssign(Node* s, const EnvRef& env) {
     Value rhs;
     if (!r) {
         // lewa strona jest odczytywana przed obliczeniem prawej
-        Value cur = eval(t, env), nv;
-        rhs = eval(s->b, env);
+        Value cur = evalE(t, env), nv;
+        if (cur.isErr()) return Sig::Raise;
+        rhs = evalE(s->b, env); if (rhs.isErr()) return Sig::Raise;
         curLine = s->line;
-        if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
+        if (!arithFast(s->op, cur, rhs, nv)) { nv = binopE(s->op, cur, rhs, true); if (nv.isErr()) return Sig::Raise; }
         if (!(nv.isObj() && cur.isObj() && nv.o == cur.o)) assignNameAt(t, std::move(nv), env);
         return Sig::None;
     }
@@ -507,7 +540,10 @@ AX_NOINLINE Sig Interp::execAugAssign(Node* s, const EnvRef& env) {
         if (!v->isConst && arithFast(s->op, v->v, *r, nv) && (!v->type || coerceFast(nv, v->type))) { v->v = std::move(nv); return Sig::None; }
     }
     rhs = *r;
-    Value cur = eval(t, env), nv = binop(s->op, cur, rhs, true);
+    Value cur = evalE(t, env), nv;
+    if (cur.isErr()) return Sig::Raise;
+    nv = binopE(s->op, cur, rhs, true);
+    if (nv.isErr()) return Sig::Raise;
     if (!(nv.isObj() && cur.isObj() && nv.o == cur.o)) assignNameAt(t, std::move(nv), env);
     return Sig::None;
 }
@@ -519,18 +555,19 @@ Sig Interp::execRaw(Node* s, const EnvRef& env) {
     curLine = s->line;
     switch (s->k) {
         case NK::ExprStmt: {
-            Value v = eval(s->a, env);
+            Value v = evalE(s->a, env); if (v.isErr()) return Sig::Raise;
             if (replMode && frames.empty() && !v.isNone()) replEcho(v);
             return Sig::None;
         }
         case NK::Assign: return execAssign(s, env);
         case NK::AugAssign: return execAugAssign(s, env);
         case NK::Return:
-            retVal = s->a ? eval(s->a, env) : Value();
+            retVal = s->a ? evalE(s->a, env) : Value();
+            if (retVal.isErr()) { retVal = Value(); return Sig::Raise; }
             return Sig::Return;
         case NK::If: {
             for (size_t i = 0, n = s->list.size(); i < n; i++) {
-                Value c = eval(s->list[i], env);
+                Value c = evalE(s->list[i], env); if (c.isErr()) return Sig::Raise;
                 if (c.isBool() ? c.b : truthy(c)) return execBlock(s->list2[i], env, true);
             }
             if (s->c) return execBlock(s->c, env, true);
@@ -552,24 +589,45 @@ AX_NOINLINE void Interp::replEcho(const Value& v) {
 AX_NOINLINE Sig Interp::execInner(Node* s, const EnvRef& env) {
     switch (s->k) {
         case NK::Assign: {
-            Value v = eval(s->a, env);
+            Value v = evalE(s->a, env); if (v.isErr()) return Sig::Raise;
             for (Node* t : s->list) assignTarget(t, v, env);
             return Sig::None;
         }
         case NK::AugAssign: {
             Node* t = s->a;
             if (t->k == NK::Attr) {
-                Value obj = eval(t->a, env);
-                Value cur = getAttr(obj, t->name), nv;
-                Value rhs = eval(s->b, env);
-                if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
+                Value obj = evalE(t->a, env); if (obj.isErr()) return Sig::Raise;
+                Value cur = getAttrE(obj, t->name), nv;
+                if (cur.isErr()) return Sig::Raise;
+                Value rhs = evalE(s->b, env); if (rhs.isErr()) return Sig::Raise;
+                if (!arithFast(s->op, cur, rhs, nv)) { nv = binopE(s->op, cur, rhs, true); if (nv.isErr()) return Sig::Raise; }
                 if (!isKind(obj, Kind::Instance) || !setFieldFast(*this, as<InstanceObj>(obj), t->name, nv)) setAttr(obj, t->name, nv);
             } else if (t->k == NK::Index && t->list.size() == 1 && t->list[0]->k != NK::Slice) {
-                Value obj = eval(t->a, env);
-                Value key = eval(t->list[0], env);
-                Value cur = getItem(obj, key), nv;
-                Value rhs = eval(s->b, env);
-                if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
+                Value obj = evalE(t->a, env); if (obj.isErr()) return Sig::Raise;
+                Value key = evalE(t->list[0], env); if (key.isErr()) return Sig::Raise;
+                Value cur = getItemE(obj, key), nv;
+                if (cur.isErr()) return Sig::Raise;
+                Value rhs = evalE(s->b, env); if (rhs.isErr()) return Sig::Raise;
+                if (!arithFast(s->op, cur, rhs, nv)) { nv = binopE(s->op, cur, rhs, true); if (nv.isErr()) return Sig::Raise; }
+                setItem(obj, key, nv);
+            } else if (t->k == NK::Index) {        // A[i, j] += x, A[1:3, :] *= 2 (macierze i tensory)
+                Value obj = evalE(t->a, env); if (obj.isErr()) return Sig::Raise;
+                if (t->list.size() == 1 && !isKind(obj, Kind::Matrix) && !isTensor(obj)) raise("SyntaxError", "niepoprawny cel przypisania złożonego");
+                std::vector<Value> keys;
+                for (Node* k : t->list) {
+                    if (k->k != NK::Slice) { keys.push_back(eval(k, env)); continue; }
+                    auto sl = makeObj<SliceObj>();
+                    if (k->a) sl->lo = eval(k->a, env);
+                    if (k->b) sl->hi = eval(k->b, env);
+                    if (k->c) sl->step = eval(k->c, env);
+                    keys.push_back(Value::obj(sl));
+                }
+                const Value key = keys.size() == 1 ? keys[0] : mkTuple(keys);
+                Value cur = getItemE(obj, key);
+                if (cur.isErr()) return Sig::Raise;
+                Value rhs = evalE(s->b, env); if (rhs.isErr()) return Sig::Raise;
+                Value nv = binopE(s->op, cur, rhs, true);
+                if (nv.isErr()) return Sig::Raise;
                 setItem(obj, key, nv);
             } else {
                 raise("SyntaxError", "niepoprawny cel przypisania złożonego");
@@ -613,20 +671,23 @@ AX_NOINLINE Sig Interp::execInner(Node* s, const EnvRef& env) {
         case NK::Continue: sigLabel = s->name; return Sig::Continue;
         case NK::Pass: case NK::Global: case NK::Nonlocal: return Sig::None;
         case NK::Raise: {
+            static const int causeId = N("__cause__"), contextId = N("__context__");
             if (!s->a) {
                 if (handling.empty()) raise("RuntimeError", "brak aktywnego wyjątku do ponownego zgłoszenia");
-                throw AxThrow{handling.back()};
+                pending = handling.back();
+                return Sig::Raise;
             }
-            Value e = eval(s->a, env);
-            if (isKind(e, Kind::Class)) { Args a; e = call(e, a); }
+            Value e = evalE(s->a, env); if (e.isErr()) return Sig::Raise;
+            if (isKind(e, Kind::Class)) { Args a; e = callE(e, a); if (e.isErr()) return Sig::Raise; }
             if (s->b && isKind(e, Kind::Instance)) {
-                Value cause = eval(s->b, env);
+                Value cause = evalE(s->b, env); if (cause.isErr()) return Sig::Raise;
                 if (isKind(cause, Kind::Class)) { Args a; cause = call(cause, a); }
-                as<InstanceObj>(e)->setField(N("__cause__"), cause);
+                as<InstanceObj>(e)->setField(causeId, cause);
             } else if (!handling.empty() && isKind(e, Kind::Instance)) {
-                as<InstanceObj>(e)->setField(N("__context__"), handling.back());
+                as<InstanceObj>(e)->setField(contextId, handling.back());
             }
-            raiseValue(e);
+            (void)failValue(std::move(e));
+            return Sig::Raise;
         }
         case NK::Defer:
             if (deferStack.empty()) raise("SyntaxError", "'defer' poza blokiem");
@@ -638,7 +699,7 @@ AX_NOINLINE Sig Interp::execInner(Node* s, const EnvRef& env) {
         case NK::With: return execWith(s, 0, env);
         case NK::Match: {
             Sig sg = Sig::None;
-            execMatch(s, env, false, &sg);
+            if (execMatchE(s, env, false, &sg).isErr()) return Sig::Raise;
             return sg;
         }
         case NK::FuncDef: {
@@ -720,7 +781,8 @@ Sig Interp::execWhile(Node* s, const EnvRef& env) {
     int label = s->name;
     EnvRef be;
     for (;;) {
-        Value c = eval(s->a, env);
+        Value c = evalE(s->a, env);
+        if (c.isErr()) return Sig::Raise;
         if (!(c.isBool() ? c.b : truthy(c))) break;
         Sig r;
         if (!g_debugHook && !hasDefer(s->b) && !needsScope(s->b, env.get())) r = execStatements(s->b, env);
@@ -737,7 +799,7 @@ Sig Interp::execWhile(Node* s, const EnvRef& env) {
             if (sigLabel < 0 || sigLabel == label) { sigLabel = -1; continue; }
             return r;
         }
-        if (r == Sig::Return) return r;
+        if (r == Sig::Return || r == Sig::Raise) return r;
     }
     if (s->c) return execBlock(s->c, env, true);
     return Sig::None;
@@ -745,7 +807,7 @@ Sig Interp::execWhile(Node* s, const EnvRef& env) {
 
 Sig Interp::execFor(Node* s, const EnvRef& env) {
     int label = s->name;
-    Value it = eval(s->b, env);
+    Value it = evalE(s->b, env); if (it.isErr()) return Sig::Raise;
     Sig out = Sig::None;
     bool broke = false;
     EnvRef ie;
@@ -769,7 +831,7 @@ Sig Interp::execFor(Node* s, const EnvRef& env) {
             if (sigLabel < 0 || sigLabel == label) { sigLabel = -1; return true; }
             out = r; broke = true; return false;
         }
-        if (r == Sig::Return) { out = r; broke = true; return false; }
+        if (r == Sig::Return || r == Sig::Raise) { out = r; broke = true; return false; }
         return true;
     };
     if (isKind(it, Kind::Range)) {
@@ -778,6 +840,13 @@ Sig Interp::execFor(Node* s, const EnvRef& env) {
     } else if (isKind(it, Kind::List)) {
         auto* l = as<ListObj>(it);
         for (size_t i = 0; i < l->items.size(); i++) { Value x = l->items[i]; if (!body(x)) break; }
+    } else if (isKind(it, Kind::Generator)) {
+        auto* g = as<GeneratorObj>(it);
+        Value x;
+        for (int r; (r = genNextE(g, Value(), x)) != 0;) {
+            if (r < 0) return Sig::Raise;
+            if (!body(x)) break;
+        }
     } else iterate(it, body);
     if (!broke && s->d) return execBlock(s->d, env, true);
     return out;
@@ -786,27 +855,30 @@ Sig Interp::execFor(Node* s, const EnvRef& env) {
 Sig Interp::execTry(Node* s, const EnvRef& env) {
     auto runBody = [&]() -> Sig {
         Sig r = Sig::None;
-        bool raised = false;
         bool handles = !s->list.empty();
         struct DepthGuard { int& d; bool on; DepthGuard(int& x, bool o) : d(x), on(o) { if (on) d++; } ~DepthGuard() { if (on) d--; } };
         try {
             DepthGuard g(tryDepth, handles);
             r = execBlock(s->a, env, true);
         } catch (AxThrow& ex) {
-            raised = true;
-            if (!s->list.empty() && s->list[0]->flag) {   // except* — grupy wyjątków (jak w Pythonie 3.11)
+            pending = ex.exc;
+            r = Sig::Raise;
+        }
+        if (r == Sig::Raise) {
+            if (!handles) return r;
+            Value exc = std::move(pending);
+            if (s->list[0]->flag) {   // except* — grupy wyjątków (jak w Pythonie 3.11)
                 static int excsId = N("exceptions"), msgId = N("message");
                 ClassObj* groupCls = cls("ExceptionGroup");
                 std::vector<Value> rest;
                 std::string gmsg = "";
-                bool wasGroup = isKind(ex.exc, Kind::Instance) && as<InstanceObj>(ex.exc)->cls->isSubclassOf(groupCls);
+                bool wasGroup = isKind(exc, Kind::Instance) && as<InstanceObj>(exc)->cls->isSubclassOf(groupCls);
                 if (wasGroup) {
-                    auto* gi = as<InstanceObj>(ex.exc);
+                    auto* gi = as<InstanceObj>(exc);
                     if (Value* l = gi->field(excsId)) rest = toVector(*l);
                     if (Value* m = gi->field(msgId)) gmsg = str(*m);
-                } else rest.push_back(ex.exc);
-                Ref groupRef;
-                for (auto& r : classRefs) if (r.get() == groupCls) groupRef = r;
+                } else rest.push_back(exc);
+                Ref groupRef(groupCls);
                 for (Node* h : s->list) {
                     if (rest.empty()) break;
                     std::vector<Value> matched, unmatched;
@@ -832,7 +904,7 @@ Sig Interp::execTry(Node* s, const EnvRef& env) {
                     if (hr != Sig::None) return hr;
                 }
                 if (!rest.empty()) {
-                    if (!wasGroup && rest.size() == 1) throw;
+                    if (!wasGroup && rest.size() == 1) { pending = exc; return Sig::Raise; }
                     Args ga;
                     ga.pos.push_back(mkStr(gmsg));
                     ga.pos.push_back(mkList(rest));
@@ -843,49 +915,48 @@ Sig Interp::execTry(Node* s, const EnvRef& env) {
             Node* handler = nullptr;
             for (Node* h : s->list) {
                 if (!h->a) { handler = h; break; }
-                Value t = eval(h->a, env);
+                Value t = evalE(h->a, env);
+                if (t.isErr()) return Sig::Raise;
                 bool m = false;
-                if (isKind(t, Kind::Class)) m = isInstance(ex.exc, as<ClassObj>(t));
+                if (isKind(t, Kind::Class)) m = isInstance(exc, as<ClassObj>(t));
                 else if (isKind(t, Kind::Tuple)) {
-                    for (auto& c : as<TupleObj>(t)->items) if (isKind(c, Kind::Class) && isInstance(ex.exc, as<ClassObj>(c))) { m = true; break; }
+                    for (auto& c : as<TupleObj>(t)->items) if (isKind(c, Kind::Class) && isInstance(exc, as<ClassObj>(c))) { m = true; break; }
                 } else raise("TypeError", "except wymaga klasy wyjątku lub krotki klas");
                 if (m) { handler = h; break; }
             }
-            if (!handler) throw;
-            Value exc = ex.exc;
+            if (!handler) { pending = std::move(exc); return Sig::Raise; }
             handling.push_back(exc);
             struct Pop { std::vector<Value>& h; ~Pop() { h.pop_back(); } } pop{handling};
             EnvRef he = newEnv(env);
             if (handler->name >= 0) he->define(handler->name, exc);
-            r = execBlock(handler->b, he, false);
+            return execBlock(handler->b, he, false);
         }
-        if (!raised && s->b && r == Sig::None) r = execBlock(s->b, env, true);
+        if (s->b && r == Sig::None) r = execBlock(s->b, env, true);
         return r;
     };
     if (!s->c) return runBody();
     Sig r;
-    auto runFinally = [&]() -> Sig {
-        Value saved = retVal;
-        int savedLabel = sigLabel;
-        Sig f = execBlock(s->c, env, true);
-        if (f == Sig::None) { retVal = saved; sigLabel = savedLabel; }
-        return f;
-    };
     try {
         r = runBody();
-    } catch (AxThrow&) {
-        Sig f = runFinally();
-        if (f != Sig::None) return f;
-        throw;
+    } catch (AxThrow& ex) {
+        pending = ex.exc;
+        r = Sig::Raise;
     }
-    Sig f = runFinally();
-    return f != Sig::None ? f : r;
+    Value savedRet = std::move(retVal), savedExc = std::move(pending);
+    int savedLabel = sigLabel;
+    Sig f = execBlock(s->c, env, true);
+    if (f != Sig::None) return f;
+    retVal = std::move(savedRet);
+    pending = std::move(savedExc);
+    sigLabel = savedLabel;
+    return r;
 }
 
 Sig Interp::execWith(Node* s, size_t idx, const EnvRef& env) {
     if (idx >= s->list.size()) return execBlock(s->c, env, true);
     Node* item = s->list[idx];
-    Value cm = eval(item->a, env);
+    Value cm = evalE(item->a, env);
+    if (cm.isErr()) return Sig::Raise;
     static int enter = N("__enter__"), exit_ = N("__exit__");
     Value bound = cm;
     bool isInst = isKind(cm, Kind::Instance);
@@ -913,29 +984,37 @@ Sig Interp::execWith(Node* s, size_t idx, const EnvRef& env) {
     try {
         r = execWith(s, idx + 1, we);
     } catch (AxThrow& ex) {
-        if (doExit(&ex.exc)) return Sig::None;
-        throw;
+        pending = ex.exc;
+        r = Sig::Raise;
+    }
+    if (r == Sig::Raise) {
+        Value exc = std::move(pending);
+        if (doExit(&exc)) return Sig::None;
+        pending = std::move(exc);
+        return r;
     }
     doExit(nullptr);
     return r;
 }
 
-Value Interp::execMatch(Node* s, const EnvRef& env, bool asExpr, Sig* sigOut) {
-    Value subj = eval(s->a, env);
+Value Interp::execMatchE(Node* s, const EnvRef& env, bool asExpr, Sig* sigOut) {
+    Value subj = evalE(s->a, env);
+    if (subj.isErr()) return subj;
     for (Node* c : s->list) {
         EnvRef ce = newEnv(env);
         if (!matchPattern(c->a, subj, ce)) continue;
         if (c->b && !truthy(eval(c->b, ce))) continue;
         if (c->flag) {
-            if (asExpr) return blockValue(c->c, ce);
+            if (asExpr) return blockValueE(c->c, ce);
             Sig r = execBlock(c->c, ce, false);
+            if (r == Sig::Raise) return Value::err();
             if (sigOut) *sigOut = r;
             return Value();
         }
         curLine = c->c->line;
-        return eval(c->c, ce);
+        return evalE(c->c, ce);
     }
-    if (asExpr) raise("ValueError", "żaden 'case' nie pasuje do wartości " + repr(subj));
+    if (asExpr) return fail("ValueError", "żaden 'case' nie pasuje do wartości " + repr(subj));
     return Value();
 }
 
@@ -1082,8 +1161,7 @@ void Interp::execClassDef(Node* s, const EnvRef& env) {
     EnvRef ce = newEnv(env, true);
     ce->classBody = c;
     for (int tp : cd->typeParams) ce->define(tp, anyType());
-    Sig r = execStatements(cd->body, ce);
-    (void)r;
+    hard(execStatements(cd->body, ce));
     for (auto& v : ce->vars) {
         if (std::find(cd->typeParams.begin(), cd->typeParams.end(), v.name) != cd->typeParams.end()) continue;
         if (isKind(v.v, Kind::Function)) {
@@ -1160,13 +1238,13 @@ void Interp::execClassDef(Node* s, const EnvRef& env) {
     env->define(cd->nameId, cv);
 }
 
-Value Interp::instantiate(ClassObj* c, const Ref& cref, Args& a) {
+Value Interp::instantiateE(ClassObj* c, const Ref& cref, Args& a) {
     if (c->ctor) return c->ctor(*this, Value::obj(cref), a);
     if (c->flavor == ClassFlavor::Interface) raise("TypeError", "nie można utworzyć instancji interfejsu '" + c->name + "'");
     // Box(5) -> Box<int>: parametry typu wnioskowane z argumentów konstruktora (jak w C# dla metod)
     if (!c->typeParams.empty() && !c->genericBase && (c->flavor == ClassFlavor::Class || c->flavor == ClassFlavor::Struct)) {
         Value spec = inferCtorTypes(c, cref, a);
-        if (isKind(spec, Kind::Class)) return instantiate(as<ClassObj>(spec), spec.o, a);
+        if (isKind(spec, Kind::Class)) return instantiateE(as<ClassObj>(spec), spec.o, a);
     }
     if (c->flavor == ClassFlavor::Enum) {
         if (a.pos.size() != 1) raise("TypeError", c->name + "(wartość) wymaga jednego argumentu");
@@ -1180,8 +1258,7 @@ Value Interp::instantiate(ClassObj* c, const Ref& cref, Args& a) {
     }
     if (c->flavor == ClassFlavor::Class || c->flavor == ClassFlavor::Struct) {
         // klasa implementująca interfejs musi mieć wszystkie jego metody abstrakcyjne (sprawdzane raz na klasę)
-        static std::unordered_set<ClassObj*> complete;
-        if (!complete.count(c)) {
+        if (!c->complete) {
             std::string missing;
             for (ClassObj* b : c->mro) {
                 if (b->flavor != ClassFlavor::Interface) continue;
@@ -1193,7 +1270,7 @@ Value Interp::instantiate(ClassObj* c, const Ref& cref, Args& a) {
             }
             if (!missing.empty())
                 raise("TypeError", "nie można utworzyć obiektu klasy '" + c->name + "' — brak implementacji metod abstrakcyjnych: " + missing);
-            complete.insert(c);
+            c->complete = true;
         }
     }
     auto inst = makeObj<InstanceObj>(c, cref);
@@ -1229,17 +1306,17 @@ Value Interp::instantiate(ClassObj* c, const Ref& cref, Args& a) {
     if (c->builtinBase) {   // class X(list): wartość typu wbudowanego wewnątrz obiektu
         static int wid = N("__wartosc__");
         Args none;
-        if (ini) inst->setField(wid, c->builtinBase->ctor(*this, Value(), none));
+        if (ini) inst->setField(wid, hard(c->builtinBase->ctor(*this, Value(), none)));
         else {
-            inst->setField(wid, c->builtinBase->ctor(*this, Value(), a));
+            inst->setField(wid, hard(c->builtinBase->ctor(*this, Value(), a)));
             return self;
         }
     }
     if (ini) {
         if (isKind(*ini, Kind::Function)) {
-            callFunction(as<FunctionObj>(*ini), a, &self);
+            if (callFunctionE(as<FunctionObj>(*ini), a, &self).isErr()) return Value::err();
         } else if (isKind(*ini, Kind::Builtin)) {
-            as<BuiltinObj>(*ini)->fn(*this, self, a);
+            if (as<BuiltinObj>(*ini)->fn(*this, self, a).isErr()) return Value::err();
         }
         return self;
     }
@@ -1284,36 +1361,36 @@ Value Interp::call1(const Value& f, Value x) {
     return call(f, *a.a);
 }
 
-Value Interp::call(const Value& f, Args& a) {
+Value Interp::callE(const Value& f, Args& a) {
     if (!f.isObj()) raise("TypeError", "obiekt typu '" + typeName(f) + "' nie jest wywoływalny");
     switch (f.o->kind) {
-        case Kind::Function: return callFunction(as<FunctionObj>(f), a, nullptr);
+        case Kind::Function: return callFunctionE(as<FunctionObj>(f), a, nullptr);
         case Kind::Builtin: {
             auto* b = as<BuiltinObj>(f);
             return b->fn(*this, b->data, a);
         }
         case Kind::BoundMethod: {
             auto* bm = as<BoundMethodObj>(f);
-            if (isKind(bm->fn, Kind::Function)) return callFunction(as<FunctionObj>(bm->fn), a, &bm->self);
+            if (isKind(bm->fn, Kind::Function)) return callFunctionE(as<FunctionObj>(bm->fn), a, &bm->self);
             if (isKind(bm->fn, Kind::Builtin)) return as<BuiltinObj>(bm->fn)->fn(*this, bm->self, a);
             a.pos.insert(a.pos.begin(), bm->self);
-            return call(bm->fn, a);
+            return callE(bm->fn, a);
         }
-        case Kind::Class: return instantiate(as<ClassObj>(f), f.o, a);
+        case Kind::Class: return instantiateE(as<ClassObj>(f), f.o, a);
         case Kind::Module: {
             auto* m = as<ModuleObj>(f);
             auto it = m->natives.find(N("__call__"));
-            if (it != m->natives.end()) return call(it->second, a);
+            if (it != m->natives.end()) return callE(it->second, a);
             break;
         }
         case Kind::Instance: {
             static int c = N("__call__");
-            if (findInstanceMethod(as<InstanceObj>(f), c)) return callMethod(f, c, a);
+            if (findInstanceMethod(as<InstanceObj>(f), c)) return callMethodE(f, c, a);
             break;
         }
         default: break;
     }
-    raise("TypeError", "obiekt typu '" + typeName(f) + "' nie jest wywoływalny");
+    return fail("TypeError", "obiekt typu '" + typeName(f) + "' nie jest wywoływalny");
 }
 
 // ======================================================================= przeciążanie (8.1)
@@ -1452,49 +1529,48 @@ FunctionObj* Interp::resolveOverload(FunctionObj* set, Args& a, const Value* sel
 }
 
 // Wznawia generator do następnego yield. false = generator się zakończył.
-bool Interp::genNext(GeneratorObj* g, const Value& sent, Value& out) {
-    if (g->finished) return false;
-    if (g->running) raise("ValueError", "generator '" + g->name + "' już się wykonuje");
-    size_t fb = frames.size(), db = deferStack.size(), hb = handling.size();
-    frames.insert(frames.end(), g->frames.begin(), g->frames.end());
-    deferStack.insert(deferStack.end(), g->defers.begin(), g->defers.end());
-    handling.insert(handling.end(), g->handling.begin(), g->handling.end());
-    g->frames.clear(); g->defers.clear(); g->handling.clear();
-    int sl = curLine, slab = sigLabel;
+int Interp::genNextE(GeneratorObj* g, const Value& sent, Value& out) {
+    if (g->finished) return 0;
+    if (g->running) { (void)fail("ValueError", "generator '" + g->name + "' już się wykonuje"); return -1; }
+    if (!g->co) return genStep(g, sent, out);
+    auto restore = [](auto& stack, auto& saved) {      // stos wykonania generatora wraca na wierzch bieżącego
+        for (auto& x : saved) stack.push_back(std::move(x));
+        saved.clear();
+    };
+    auto save = [](auto& stack, auto& saved, size_t base) {
+        for (size_t i = base; i < stack.size(); i++) saved.push_back(std::move(stack[i]));
+        while (stack.size() > base) stack.pop_back();
+    };
+    const size_t fb = frames.size(), db = deferStack.size(), hb = handling.size();
+    restore(frames, g->frames); restore(deferStack, g->defers); restore(handling, g->handling);
+    const int sl = curLine, slab = sigLabel;
     const std::string* sf = curFile;
-    Value sr = retVal;
-    Sig ss = sig;
+    Value sr = std::move(retVal);
+    const Sig ss = sig;
     g->sent = sent;
     g->running = true;
     genStack.push_back(g);
     coResume(g->co.get());
     genStack.pop_back();
     g->running = false;
-    g->frames.assign(frames.begin() + (std::ptrdiff_t)fb, frames.end());
-    frames.erase(frames.begin() + (std::ptrdiff_t)fb, frames.end());
-    g->defers.assign(deferStack.begin() + (std::ptrdiff_t)db, deferStack.end());
-    deferStack.erase(deferStack.begin() + (std::ptrdiff_t)db, deferStack.end());
-    g->handling.assign(handling.begin() + (std::ptrdiff_t)hb, handling.end());
-    handling.erase(handling.begin() + (std::ptrdiff_t)hb, handling.end());
-    curLine = sl; curFile = sf; retVal = sr; sig = ss; sigLabel = slab;
-    if (g->co->error || g->co->done) {
-        g->finished = true;
-        g->frames.clear(); g->defers.clear(); g->handling.clear();
-        if (g->co->error) {
-            auto e = g->co->error;
-            g->co->error = nullptr;
-            std::rethrow_exception(e);
-        }
-        return false;
-    }
-    out = g->current;
-    return true;
+    save(frames, g->frames, fb); save(deferStack, g->defers, db); save(handling, g->handling, hb);
+    curLine = sl; curFile = sf; retVal = std::move(sr); sig = ss; sigLabel = slab;
+    if (!g->co->done) { out = std::move(g->current); g->current = Value(); return 1; }
+    g->finished = true;
+    g->frames.clear(); g->defers.clear(); g->handling.clear();
+    auto e = std::move(g->co->error);       // exit() i błędy wewnętrzne
+    g->co->error = nullptr;
+    if (e) std::rethrow_exception(e);
+    if (g->error.isErr()) return 0;
+    pending = std::move(g->error);
+    g->error = Value::err();
+    return -1;
 }
 
-Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
+Value Interp::callFunctionE(FunctionObj* f, Args& a, const Value* self) {
     if (!f->overloads.empty()) {
         FunctionObj* g = resolveOverload(f, a, self);
-        return callFunction(g, a, g->decl->isMethod ? self : nullptr);
+        return callFunctionE(g, a, g->decl->isMethod ? self : nullptr);
     }
     FuncDecl* d = f->decl;
     if (d->noBody) {
@@ -1514,7 +1590,25 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
         for (auto& b : tb) env->add(b.first, b.second);
         if (self) env->add(d->params[i++].name, *self);
         for (auto& v : a.pos) env->add(d->params[i++].name, v);
-        return finishSimple(f, env, tb.size());
+        return finishSimpleE(f, env, tb.size());
+    }
+    if (d->hasYield && a.kw.empty() && a.pos.size() + (self ? 1 : 0) == d->params.size() && f->typeBindings.empty() &&
+        genSupported(d) && d->genPlain && bindingsOk(tb, d)) {
+        for (auto& b : tb) env->add(b.first, b.second);
+        size_t i = 0;
+        auto bind = [&](const Value& v) {
+            const Param& p = d->params[i++];
+            if (!p.type) { env->add(p.name, v); return; }
+            Value x = v;
+            if (!coerceFast(x, p.type)) x = coerce(x, p.type, env, nameOf(p.name).c_str());
+            env->add(p.name, std::move(x));
+        };
+        if (self) bind(*self);
+        for (auto& v : a.pos) bind(v);
+        auto g = makeObj<GeneratorObj>();
+        g->name = d->name;
+        genStart(g.get(), Ptr<FunctionObj>(f), env, self ? *self : a.pos.empty() ? Value() : a.pos[0]);
+        return Value::obj(g);
     }
     if (plainFunction(f) && tb.empty() && a.pos.size() + (self ? 1 : 0) <= d->params.size()) {
         // argumenty nazwane i stałe wartości domyślne; każdy błąd (brak, powtórzenie) zgłasza kod ogólny niżej
@@ -1536,7 +1630,7 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
                 const Value* kv = p.posOnly ? nullptr : a.getKw(p.name);
                 env->add(p.name, kv ? *kv : eval(p.deflt, env));
             }
-            return finishSimple(f, env, 0);
+            return finishSimpleE(f, env, 0);
         }
     }
     // wiązanie argumentów
@@ -1614,19 +1708,29 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
     if (d->hasYield) {   // generator: ciało wykona się leniwie, przy kolejnych next()
         auto g = makeObj<GeneratorObj>();
         g->name = d->name;
-        auto fc = makeObj<FunctionObj>(*f);
-        fc->overloads.clear();
+        Ptr<FunctionObj> fc(f);
         Value selfV = self ? *self : (pos.empty() ? Value() : pos[0]);
-        g->co = std::make_shared<Coroutine>([this, fc, env, selfV, d]() {
+        if (genSupported(d)) { genStart(g.get(), fc, env, selfV); return Value::obj(g); }
+        GeneratorObj* gp = g.get();
+        g->co = std::make_shared<Coroutine>([this, gp, fc, env, selfV, d]() {
+            const size_t base = frames.size();
             frames.push_back(Frame{fc.get(), selfV, curLine, curFile});
             curFile = env->file;
-            if (d->exprBody) {
-                try { eval(d->body, env); } catch (ControlSignal&) {}
-            } else {
-                Sig r = execBlock(d->body, env, false);
-                if (r == Sig::Break || r == Sig::Continue) raise("SyntaxError", "'break'/'continue' poza pętlą");
+            bool failed = false;
+            try {
+                if (d->exprBody) failed = evalE(d->body, env).isErr();
+                else {
+                    Sig r = execBlock(d->body, env, false);
+                    if (r == Sig::Break || r == Sig::Continue) raise("SyntaxError", "'break'/'continue' poza pętlą");
+                    failed = r == Sig::Raise;
+                }
+            } catch (ControlSignal&) {
+            } catch (AxThrow& ex) {
+                pending = ex.exc;
+                failed = true;
             }
-            frames.pop_back();
+            if (failed) gp->error = std::move(pending);
+            frames.resize(base);
         });
         return Value::obj(g);
     }
@@ -1634,9 +1738,9 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
     if (d->isAsync) {   // funkcja async: ciało działa jako zadanie planisty (do pierwszego await — od razu)
         auto fc = makeObj<FunctionObj>(*f);
         fc->overloads.clear();
-        return schedSpawn(*this, [this, fc, env, selfV, d]() { return runFunctionBody(fc.get(), d, env, selfV); }, d->name);
+        return schedSpawn(*this, [this, fc, env, selfV, d]() { return hard(runFunctionBodyE(fc.get(), d, env, selfV)); }, d->name);
     }
-    return runFunctionBody(f, d, env, selfV);
+    return runFunctionBodyE(f, d, env, selfV);
 }
 
 namespace {
@@ -1695,15 +1799,12 @@ void Interp::profReport(size_t top, const std::string& sortBy) {
     if (v.size() > top) std::fprintf(stderr, "... %s %zu %s\n", L("i", "and"), v.size() - top, L("innych funkcji (--top N)", "more functions (--top N)"));
 }
 
-AX_NOINLINE static void traceCall(Interp& I, Value& exc, const std::string* file, int line, FuncDecl* d) {
-    I.addTrace(exc, std::string(file ? *file : "<?>") + ":" + std::to_string(line) + " (wywołanie " + d->name + ")");
-}
 [[noreturn]] AX_NOINLINE static void raiseLoopCtl(Interp& I) { I.raise("SyntaxError", "'break'/'continue' poza pętlą"); }
 AX_NOINLINE static Value coerceResult(Interp& I, const Value& v, FuncDecl* d, const EnvRef& env) {
     return I.coerce(v, d->ret, env, ("wynik " + d->name).c_str());
 }
 
-Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV) {
+Value Interp::runFunctionBodyE(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV) {
     ProfGuard pg(*this, f, d, env->file);
     frames.push_back(Frame{f, selfV, curLine, curFile});
     checkRecursion();
@@ -1714,7 +1815,7 @@ Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, co
     try {
         if (d->exprBody) {
             try {
-                result = eval(d->body, env);
+                result = evalE(d->body, env);
             } catch (ControlSignal& cs) {
                 if (cs.sig != Sig::Return) raiseLoopCtl(*this);
                 result = retVal;
@@ -1722,15 +1823,12 @@ Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, co
         } else {
             Sig r = execBlock(d->body, env, false);
             if (r == Sig::Return) result = std::move(retVal);
+            else if (r == Sig::Raise) result = Value::err();
             else if (r == Sig::Break || r == Sig::Continue) raiseLoopCtl(*this);
             retVal = Value();
         }
     } catch (AxThrow& ex) {
-        frames.pop_back();
-        traceCall(*this, ex.exc, savedFile, savedLine, d);
-        curFile = savedFile;
-        curLine = savedLine;
-        throw;
+        result = failWith(ex.exc);
     } catch (...) {
         frames.pop_back();
         curFile = savedFile;
@@ -1740,12 +1838,13 @@ Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, co
     frames.pop_back();
     curFile = savedFile;
     curLine = savedLine;
+    if (result.isErr()) { addTrace(pending, savedFile, savedLine, d); return result; }
     if (d->ret && !coerceFast(result, d->ret)) result = coerceResult(*this, result, d, env);
     return result;
 }
 
 // Zasięg wywołania ma już wszystkie argumenty: sprawdzenie typów i ciało funkcji.
-Value Interp::finishSimple(FunctionObj* f, const EnvRef& ne, size_t off) {   // off: zmienne przed argumentami (T)
+Value Interp::finishSimpleE(FunctionObj* f, const EnvRef& ne, size_t off) {   // off: zmienne przed argumentami (T)
     FuncDecl* d = f->decl;
     for (size_t i = 0; i < d->params.size(); i++) {
         TypeNode* t = d->params[i].type;
@@ -1755,22 +1854,29 @@ Value Interp::finishSimple(FunctionObj* f, const EnvRef& ne, size_t off) {   // 
         }
     }
     static const Value none;
-    if (!profiling && !d->exprBody && !hasDefer(d->body)) {      // jak runFunctionBody, bez pomiarów i bloków defer
+    if (!profiling && !hasDefer(d->body)) {      // jak runFunctionBodyE, bez pomiarów i bloków defer
         frames.push_back(Frame{f, d->params.empty() ? none : ne->vars[off].v, curLine, curFile});
-        checkRecursion();
         const std::string* savedFile = curFile;
         const int savedLine = curLine;
         curFile = ne->file;
-        Sig r;
+        Value result;
+        Sig r = Sig::Return;
         try {
-            r = execStatements(d->body, ne);
-            if (r == Sig::Break || r == Sig::Continue) raiseLoopCtl(*this);
+            checkRecursion();
+            if (d->exprBody) {
+                result = evalE(d->body, ne);
+                if (result.isErr()) r = Sig::Raise;
+            } else {
+                r = execStatements(d->body, ne);
+                if (r == Sig::Return) result = std::move(retVal);
+                else if (r == Sig::Break || r == Sig::Continue) raiseLoopCtl(*this);
+            }
         } catch (AxThrow& ex) {
-            frames.pop_back();
-            traceCall(*this, ex.exc, savedFile, savedLine, d);
-            curFile = savedFile;
-            curLine = savedLine;
-            throw;
+            pending = ex.exc;
+            r = Sig::Raise;
+        } catch (ControlSignal& cs) {      // tylko exprBody: return w bloku wyrażenia
+            if (cs.sig != Sig::Return) { (void)fail("SyntaxError", "'break'/'continue' poza pętlą"); r = Sig::Raise; }
+            else result = std::move(retVal);
         } catch (...) {
             frames.pop_back();
             curFile = savedFile;
@@ -1780,15 +1886,14 @@ Value Interp::finishSimple(FunctionObj* f, const EnvRef& ne, size_t off) {   // 
         frames.pop_back();
         curFile = savedFile;
         curLine = savedLine;
-        Value result;
-        if (r == Sig::Return) result = std::move(retVal);
+        if (r == Sig::Raise) { addTrace(pending, savedFile, savedLine, d); return Value::err(); }
         if (d->ret && !coerceFast(result, d->ret)) return coerceResult(*this, result, d, ne);
         return result;
     }
-    return runFunctionBody(f, d, ne, d->params.empty() ? none : ne->vars[off].v);
+    return runFunctionBodyE(f, d, ne, d->params.empty() ? none : ne->vars[off].v);
 }
 
-Value Interp::callSimple(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName) {
+Value Interp::callSimpleE(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName) {
     FuncDecl* d = f->decl;
     EnvRef ne = newEnv(f->closure, true);
     ne->fn = d;
@@ -1801,29 +1906,44 @@ Value Interp::callSimple(FunctionObj* f, Node* callNode, const EnvRef& env, cons
     for (Node* arg : callNode->list) {
         const Value* v = peek(*this, arg->a, env);
         if (v) ne->add(d->params[i++].name, *v);
-        else ne->add(d->params[i++].name, eval(arg->a, env));
+        else {
+            Value x = evalE(arg->a, env);
+            if (x.isErr()) return x;
+            ne->add(d->params[i++].name, std::move(x));
+        }
     }
     curLine = callNode->line;
     if (self) checkNeeds(d);
     if (accessName >= 0) checkAccess(as<InstanceObj>(*self)->cls, accessName, currentClass());
-    return finishSimple(f, ne, off);
+    return finishSimpleE(f, ne, off);
 }
 
-void Interp::buildArgs(Node* call, const EnvRef& env, Args& a) {
+bool Interp::buildArgsE(Node* call, const EnvRef& env, Args& a) {
     for (Node* arg : call->list) {
         switch (arg->k) {
             case NK::ArgPos:
                 if (const Value* v = peek(*this, arg->a, env)) a.pos.push_back(*v);
-                else a.pos.push_back(eval(arg->a, env));
+                else {
+                    Value x = evalE(arg->a, env);
+                    if (x.isErr()) return false;
+                    a.pos.push_back(std::move(x));
+                }
                 break;
-            case NK::ArgKw: a.kw.emplace_back(arg->name, eval(arg->a, env)); break;
+            case NK::ArgKw: {
+                Value x = evalE(arg->a, env);
+                if (x.isErr()) return false;
+                a.kw.emplace_back(arg->name, std::move(x));
+                break;
+            }
             case NK::ArgStar: {
-                Value v = eval(arg->a, env);
+                Value v = evalE(arg->a, env);
+                if (v.isErr()) return false;
                 iterate(v, [&](const Value& x) { a.pos.push_back(x); return true; });
                 break;
             }
             case NK::ArgDStar: {
-                Value v = eval(arg->a, env);
+                Value v = evalE(arg->a, env);
+                if (v.isErr()) return false;
                 if (!isKind(v, Kind::Dict)) raise("TypeError", "argument '**' musi być słownikiem");
                 as<DictObj>(v)->each([&](const Value& k, const Value& x) {
                     if (!isKind(k, Kind::Str)) raise("TypeError", "klucze '**' muszą być tekstami");
@@ -1834,6 +1954,7 @@ void Interp::buildArgs(Node* call, const EnvRef& env, Args& a) {
             default: break;
         }
     }
+    return true;
 }
 
 Value Interp::evalCall(Node* e, const EnvRef& env) {
@@ -1844,16 +1965,17 @@ Value Interp::evalCall(Node* e, const EnvRef& env) {
         else f = lookup(callee->name, env, callee);
         if (isKind(f, Kind::Function)) {
             auto* fo = as<FunctionObj>(f);
-            if (plainArgs(e) && e->list.size() == fo->decl->params.size() && plainFunction(fo)) return callSimple(fo, e, env, nullptr);
+            if (plainArgs(e) && e->list.size() == fo->decl->params.size() && plainFunction(fo)) return callSimpleE(fo, e, env, nullptr);
         }
         ArgsLease a;
-        buildArgs(e, env, *a.a);
+        if (!buildArgsE(e, env, *a.a)) return Value::err();
         curLine = e->line;
-        return call(f, *a.a);
+        return callE(f, *a.a);
     }
     static const int superName = intern("super");
     if (callee->k == NK::Attr && !(callee->a->k == NK::Call && callee->a->a->k == NK::Name && callee->a->a->name == superName)) {
-        Value obj = eval(callee->a, env);
+        Value obj = evalE(callee->a, env);
+    if (obj.isErr()) return obj;
         if (obj.isObj()) {
             Kind k = obj.o->kind;
             if (k == Kind::Instance) {
@@ -1864,7 +1986,7 @@ Value Interp::evalCall(Node* e, const EnvRef& env) {
                     auto* fo = as<FunctionObj>(keep);
                     if (fo->decl->isMethod && plainArgs(e) && e->list.size() + 1 == fo->decl->params.size() && plainFunction(fo) &&
                         bindingsOk(classBindings(inst->cls), fo->decl))
-                        return callSimple(fo, e, env, &obj, inst->cls->anyAccess ? callee->name : -1);
+                        return callSimpleE(fo, e, env, &obj, inst->cls->anyAccess ? callee->name : -1);
                 }
             } else if (k == Kind::List || k == Kind::Dict || k == Kind::Str || k == Kind::Set || k == Kind::Tuple) {
                 if (e->cacheKind != (uint8_t)k + 1) {
@@ -1873,7 +1995,7 @@ Value Interp::evalCall(Node* e, const EnvRef& env) {
                 }
                 if (e->cacheKind == (uint8_t)k + 1) {
                     ArgsLease a;
-                    buildArgs(e, env, *a.a);
+                    if (!buildArgsE(e, env, *a.a)) return Value::err();
                     curLine = e->line;
                     return ((NativeFn)e->cfn)(*this, obj, *a.a);
                 }
@@ -1881,9 +2003,9 @@ Value Interp::evalCall(Node* e, const EnvRef& env) {
         }
         if (callee->flag && obj.isNone()) return Value();
         ArgsLease a;
-        buildArgs(e, env, *a.a);
+        if (!buildArgsE(e, env, *a.a)) return Value::err();
         curLine = e->line;
-        return callMethod(obj, callee->name, *a.a);
+        return callMethodE(obj, callee->name, *a.a);
     }
     return evalCallSlow(e, env);
 }
@@ -1908,38 +2030,40 @@ AX_NOINLINE Value Interp::evalCallSlow(Node* e, const EnvRef& env) {
         for (++pos; pos != mro.end(); ++pos) {
             if ((*pos)->flavor == ClassFlavor::Builtin && (*pos)->ctor && backing(self)) {   // super() typu wbudowanego
                 Args a;
-                buildArgs(e, env, a);
+                if (!buildArgsE(e, env, a)) return Value::err();
                 curLine = e->line;
-                if (target == initName) { *backing(self) = (*pos)->ctor(*this, Value(), a); return Value(); }
+                if (target == initName) { *backing(self) = hard((*pos)->ctor(*this, Value(), a)); return Value(); }
                 Value b = *backing(self);
-                return callMethod(b, target, a);
+                return callMethodE(b, target, a);
             }
             auto it = (*pos)->attrs.find(target);
             if (it == (*pos)->attrs.end()) continue;
             Args a;
-            buildArgs(e, env, a);
+            if (!buildArgsE(e, env, a)) return Value::err();
             curLine = e->line;
             if (isKind(it->second, Kind::Function))
-                return callFunction(as<FunctionObj>(it->second), a, as<FunctionObj>(it->second)->decl->isMethod ? &self : nullptr);
+                return callFunctionE(as<FunctionObj>(it->second), a, as<FunctionObj>(it->second)->decl->isMethod ? &self : nullptr);
             if (isKind(it->second, Kind::Builtin)) return as<BuiltinObj>(it->second)->fn(*this, self, a);
-            return call(it->second, a);
+            return callE(it->second, a);
         }
         if (target == initName) return Value();
         raise("AttributeError", "super(): brak atrybutu '" + nameOf(callee->name) + "'");
     }
     if (callee->k == NK::Attr) {
-        Value obj = eval(callee->a, env);
+        Value obj = evalE(callee->a, env);
+    if (obj.isErr()) return obj;
         if (callee->flag && obj.isNone()) return Value();
         Args a;
-        buildArgs(e, env, a);
+        if (!buildArgsE(e, env, a)) return Value::err();
         curLine = e->line;
-        return callMethod(obj, callee->name, a);
+        return callMethodE(obj, callee->name, a);
     }
-    Value f = eval(callee, env);
+    Value f = evalE(callee, env);
+    if (f.isErr()) return f;
     Args a;
-    buildArgs(e, env, a);
+    if (!buildArgsE(e, env, a)) return Value::err();
     curLine = e->line;
-    return call(f, a);
+    return callE(f, a);
 }
 
 const Value* Interp::findInstanceMethod(InstanceObj* inst, int name) {
@@ -1951,33 +2075,34 @@ bool Interp::hasMethod(const Value& v, int name) {
     return false;
 }
 
-Value Interp::callMethod(const Value& obj, int name, Args& a) {
+Value Interp::callMethodE(const Value& obj, int name, Args& a) {
     if (obj.isObj()) {
         switch (obj.o->kind) {
             case Kind::Instance: {
                 auto* inst = as<InstanceObj>(obj);
                 if (inst->cls->anyAccess) checkAccess(inst->cls, name, currentClass());
-                if (Value* fv = inst->field(name)) return call(*fv, a);
+                if (Value* fv = inst->field(name)) return callE(*fv, a);
                 if (const Value* m = inst->cls->lookup(name)) {
-                    if (isKind(*m, Kind::Property)) { Value pv = getAttr(obj, name); return call(pv, a); }
+                    if (isKind(*m, Kind::Property)) { Value pv = getAttrE(obj, name); if (pv.isErr()) return pv; return callE(pv, a); }
                     if (isKind(*m, Kind::Function)) checkNeeds(as<FunctionObj>(*m)->decl);
                     if (isKind(*m, Kind::Function))
-                        return callFunction(as<FunctionObj>(*m), a, as<FunctionObj>(*m)->decl->isMethod ? &obj : nullptr);
+                        return callFunctionE(as<FunctionObj>(*m), a, as<FunctionObj>(*m)->decl->isMethod ? &obj : nullptr);
                     if (isKind(*m, Kind::Builtin)) return as<BuiltinObj>(*m)->fn(*this, obj, a);
-                    return call(*m, a);
+                    return callE(*m, a);
                 }
-                if (Value* b = backing(obj)) { Value bb = *b; return callMethod(bb, name, a); }   // metody typu wbudowanego
+                if (Value* b = backing(obj)) { Value bb = *b; return callMethodE(bb, name, a); }   // metody typu wbudowanego
                 break;
             }
             case Kind::Class: {
                 auto* c = as<ClassObj>(obj);
                 if (c->anyAccess) checkAccess(c, name, currentClass());
-                if (const Value* m = c->lookup(name)) return call(classMember(c, *m), a);
+                if (const Value* m = c->lookup(name)) return callE(classMember(c, *m), a);
                 break;
             }
             case Kind::Module: {
-                Value f = getAttr(obj, name);
-                return call(f, a);
+                Value f = getAttrE(obj, name);
+    if (f.isErr()) return f;
+                return callE(f, a);
             }
             default: break;
         }
@@ -1987,12 +2112,13 @@ Value Interp::callMethod(const Value& obj, int name, Args& a) {
     bool found = false;
     Value r = queryMethod(obj, name, a, found);
     if (found) return r;
-    Value f = getAttr(obj, name);
-    return call(f, a);
+    Value f = getAttrE(obj, name);
+    if (f.isErr()) return f;
+    return callE(f, a);
 }
 
 // ======================================================================= atrybuty
-bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
+bool Interp::tryGetAttrE(const Value& obj, int name, Value& out) {
     static int nameAttr = N("__name__"), classAttr = N("__class__");
     if (obj.isObj()) {
         switch (obj.o->kind) {
@@ -2002,10 +2128,7 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
                 if (Value* f = inst->field(name)) { out = *f; return true; }
                 if (const Value* m = inst->cls->lookup(name)) {
                     if (isKind(*m, Kind::Property)) {
-                        Args a;
-                        Value self = obj;
-                        checkNeeds(as<FunctionObj>(as<PropertyObj>(*m)->getter)->decl);
-                        out = callFunction(as<FunctionObj>(as<PropertyObj>(*m)->getter), a, &self);
+                        out = propertyGetE(*m, obj);
                         return true;
                     }
                     if (isKind(*m, Kind::Function)) checkNeeds(as<FunctionObj>(*m)->decl);
@@ -2015,7 +2138,7 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
                     return true;
                 }
                 if (name == classAttr) { out = Value::obj(inst->clsRef); return true; }
-                if (Value* b = backing(obj)) return tryGetAttr(*b, name, out);
+                if (Value* b = backing(obj)) return tryGetAttrE(*b, name, out);
                 break;
             }
             case Kind::Class: {
@@ -2105,9 +2228,33 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
     return false;
 }
 
-Value Interp::getAttr(const Value& obj, int name) {
+Value Interp::propertyGetE(const Value& prop, const Value& self) {
+    const Value& g = as<PropertyObj>(prop)->getter;
+    if (isKind(g, Kind::Builtin)) { Args a; return as<BuiltinObj>(g)->fn(*this, self, a); }      // klasy natywne (tensor)
+    return callAccessorE(as<FunctionObj>(g), self, nullptr);
+}
+Value Interp::callAccessorE(FunctionObj* f, const Value& self, const Value* arg) {
+    checkNeeds(f->decl);
+    const TypeBindings& tb = classBindings(as<InstanceObj>(self)->cls);
+    auto& params = f->decl->params;
+    if (params.size() == (arg ? 2u : 1u) && plainFunction(f) && bindingsOk(tb, f->decl)) {
+        EnvRef env = newEnv(f->closure, true);
+        env->fn = f->decl;
+        env->ownerClass = f->owner;
+        for (auto& b : tb) env->add(b.first, b.second);
+        env->add(params[0].name, self);
+        if (arg) env->add(params[1].name, *arg);
+        return finishSimpleE(f, env, tb.size());
+    }
+    Value keep = self;
+    ArgsLease a;
+    if (arg) a.a->pos.push_back(*arg);
+    return callFunctionE(f, *a.a, &keep);
+}
+
+Value Interp::getAttrE(const Value& obj, int name) {
     Value out;
-    if (tryGetAttr(obj, name, out)) return out;
+    if (tryGetAttrE(obj, name, out)) return out;
     // metody zapytań na dowolnym obiekcie iterowalnym
     struct Probe {};
     if (obj.isObj()) {
@@ -2144,7 +2291,7 @@ Value Interp::getAttr(const Value& obj, int name) {
             }
         }
     }
-    raise("AttributeError", "obiekt typu '" + typeName(obj) + "' nie ma atrybutu '" + nameOf(name) + "'");
+    return fail("AttributeError", "obiekt typu '" + typeName(obj) + "' nie ma atrybutu '" + nameOf(name) + "'");
 }
 
 void Interp::setAttr(const Value& obj, int name, const Value& v) {
@@ -2168,11 +2315,7 @@ void Interp::setAttr(const Value& obj, int name, const Value& v) {
                         if (!ok) raise("AttributeError", "set właściwości '" + nameOf(name) + "' jest " +
                                                          (p->setAccess == 2 ? "prywatne (private)" : "chronione (protected)"));
                     }
-                    Args a;
-                    a.pos.push_back(v);
-                    Value self = obj;
-                    checkNeeds(as<FunctionObj>(p->setter)->decl);
-                    callFunction(as<FunctionObj>(p->setter), a, &self);
+                    hard(callAccessorE(as<FunctionObj>(p->setter), obj, &v));
                     return;
                 }
                 if (setStatic(c, name, v)) return;
@@ -2227,7 +2370,7 @@ static int64_t normIndex(Interp& I, const Value& key, int64_t n, const char* wha
     return i;
 }
 
-Value Interp::getItem(const Value& obj, const Value& key) {
+Value Interp::getItemE(const Value& obj, const Value& key) {
     if (obj.isObj()) {
         switch (obj.o->kind) {
             case Kind::Matrix: return matrixGetItem(*this, obj, key);
@@ -2242,6 +2385,7 @@ Value Interp::getItem(const Value& obj, const Value& key) {
                     for (auto& k : as<TupleObj>(key)->items) cur = getItem(cur, k);
                     return cur;
                 }
+                if (key.isInt() && (key.i >= (int64_t)it.size() || key.i < -(int64_t)it.size())) return fail("IndexError", "indeks listy poza zakresem");
                 return it[normIndex(*this, key, (int64_t)it.size(), "listy")];
             }
             case Kind::Tuple: {
@@ -2259,7 +2403,7 @@ Value Interp::getItem(const Value& obj, const Value& key) {
             }
             case Kind::Dict: {
                 Value* v = as<DictObj>(obj)->find(key);
-                if (!v) raise("KeyError", repr(key));
+                if (!v) return fail("KeyError", repr(key));
                 return *v;
             }
             case Kind::Range: {
@@ -2277,8 +2421,8 @@ Value Interp::getItem(const Value& obj, const Value& key) {
             }
             case Kind::Instance: {
                 static int gi = N("__getitem__");
-                if (findInstanceMethod(as<InstanceObj>(obj), gi)) { Args a; a.pos.push_back(key); return callMethod(obj, gi, a); }
-                if (Value* b = backing(obj)) return getItem(*b, key);
+                if (findInstanceMethod(as<InstanceObj>(obj), gi)) { Args a; a.pos.push_back(key); return callMethodE(obj, gi, a); }
+                if (Value* b = backing(obj)) return getItemE(*b, key);
                 break;
             }
             case Kind::Class: {
@@ -2288,7 +2432,7 @@ Value Interp::getItem(const Value& obj, const Value& key) {
             default: break;
         }
     }
-    raise("TypeError", "obiekt typu '" + typeName(obj) + "' nie obsługuje indeksowania");
+    return fail("TypeError", "obiekt typu '" + typeName(obj) + "' nie obsługuje indeksowania");
 }
 
 Value Interp::getSlice(const Value& obj, const Value& lo, const Value& hi, const Value& stepV) {
@@ -2296,6 +2440,11 @@ Value Interp::getSlice(const Value& obj, const Value& lo, const Value& hi, const
         auto sl = makeObj<SliceObj>();
         sl->lo = lo; sl->hi = hi; sl->step = stepV;
         return matrixGetItem(*this, obj, Value::obj(sl));
+    }
+    if (isTensor(obj)) {
+        auto sl = makeObj<SliceObj>();
+        sl->lo = lo; sl->hi = hi; sl->step = stepV;
+        return getItem(obj, Value::obj(sl));
     }
     int64_t step = stepV.isNone() ? 1 : stepV.isInt() ? stepV.i : (raise("TypeError", "krok wycinka musi być liczbą całkowitą"), 1);
     if (step == 0) raise("ValueError", "krok wycinka nie może być zerem");
@@ -2424,7 +2573,7 @@ static const char* dunder(int op, bool reflected) {
     return nullptr;
 }
 
-Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
+Value Interp::binopE(int op, const Value& a, const Value& b, bool inplace) {
     if ((isKind(a, Kind::BigInt) || isKind(b, Kind::BigInt)) && op != OP_IN && op != OP_NOTIN && op != OP_IS && op != OP_ISNOT) {
         Value r;
         if (bigBinop(*this, op, a, b, r)) return r;
@@ -2433,6 +2582,7 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
         Value r;
         if (matrixBinop(*this, op, a, b, r)) return r;   // także porównania: maska logiczna
     }
+    if ((isTensor(a) || isTensor(b)) && op != OP_IN && op != OP_NOTIN && op != OP_IS && op != OP_ISNOT) return tensorBinop(*this, op, a, b);
     // porównania
     switch (op) {
         case OP_EQ: return Value::boolean(equals(a, b));
@@ -2472,15 +2622,15 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
                 case OP_ADD: if (addOv(x, y, r)) { Value o; bigBinop(*this, op, a, b, o); return o; } return Value::integer(r);
                 case OP_SUB: if (subOv(x, y, r)) { Value o; bigBinop(*this, op, a, b, o); return o; } return Value::integer(r);
                 case OP_MUL: if (mulOv(x, y, r)) { Value o; bigBinop(*this, op, a, b, o); return o; } return Value::integer(r);
-                case OP_DIV: if (y == 0) raise("ZeroDivisionError", "dzielenie przez zero"); return Value::flt((double)x / (double)y);
+                case OP_DIV: if (y == 0) return fail("ZeroDivisionError", "dzielenie przez zero"); return Value::flt((double)x / (double)y);
                 case OP_FLOORDIV: {
-                    if (y == 0) raise("ZeroDivisionError", "dzielenie całkowite przez zero");
+                    if (y == 0) return fail("ZeroDivisionError", "dzielenie całkowite przez zero");
                     int64_t q = x / y;
                     if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
                     return Value::integer(q);
                 }
                 case OP_MOD: {
-                    if (y == 0) raise("ZeroDivisionError", "modulo przez zero");
+                    if (y == 0) return fail("ZeroDivisionError", "modulo przez zero");
                     int64_t m = x % y;
                     if (m != 0 && ((m < 0) != (y < 0))) m += y;
                     return Value::integer(m);
@@ -2516,10 +2666,10 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
                 case OP_ADD: return Value::flt(x + y);
                 case OP_SUB: return Value::flt(x - y);
                 case OP_MUL: return Value::flt(x * y);
-                case OP_DIV: if (y == 0) raise("ZeroDivisionError", "dzielenie przez zero"); return Value::flt(x / y);
-                case OP_FLOORDIV: if (y == 0) raise("ZeroDivisionError", "dzielenie całkowite przez zero"); return Value::flt(std::floor(x / y));
+                case OP_DIV: if (y == 0) return fail("ZeroDivisionError", "dzielenie przez zero"); return Value::flt(x / y);
+                case OP_FLOORDIV: if (y == 0) return fail("ZeroDivisionError", "dzielenie całkowite przez zero"); return Value::flt(std::floor(x / y));
                 case OP_MOD: {
-                    if (y == 0) raise("ZeroDivisionError", "modulo przez zero");
+                    if (y == 0) return fail("ZeroDivisionError", "modulo przez zero");
                     double m = std::fmod(x, y);
                     if (m != 0 && ((m < 0) != (y < 0))) m += y;
                     return Value::flt(m);
@@ -2590,18 +2740,19 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
             if (inplace) {
                 std::string ip = std::string("__i") + (dn + 2);
                 int ipn = intern(ip);
-                if (findInstanceMethod(as<InstanceObj>(a), ipn)) { Args x; x.pos.push_back(b); return callMethod(a, ipn, x); }
+                if (findInstanceMethod(as<InstanceObj>(a), ipn)) { Args x; x.pos.push_back(b); return callMethodE(a, ipn, x); }
             }
             int n = intern(dn);
             if (findInstanceMethod(as<InstanceObj>(a), n)) {
                 Args x; x.pos.push_back(b);
-                Value r = callMethod(a, n, x);
+                Value r = callMethodE(a, n, x);
+                if (r.isErr()) return r;
                 if (!(isKind(r, Kind::Instance) && as<InstanceObj>(r)->cls->name == "NotImplementedType")) return r;
             }
         }
         if (isKind(b, Kind::Instance)) {
             int n = intern(dunder(op, true));
-            if (findInstanceMethod(as<InstanceObj>(b), n)) { Args x; x.pos.push_back(a); return callMethod(b, n, x); }
+            if (findInstanceMethod(as<InstanceObj>(b), n)) { Args x; x.pos.push_back(a); return callMethodE(b, n, x); }
         }
     }
     {   // class X(list): operator na opakowanej wartości
@@ -2614,7 +2765,7 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
         }
     }
     if (op == OP_MOD && isKind(a, Kind::Str)) return strPercent(*this, a, b);   // "%d szt." % n
-    raise("TypeError", std::string("nieobsługiwane typy dla operatora '") + opName(op) + "': '" + typeName(a) + "' i '" + typeName(b) + "'");
+    return fail("TypeError", std::string("nieobsługiwane typy dla operatora '") + opName(op) + "': '" + typeName(a) + "' i '" + typeName(b) + "'");
 }
 
 Value Interp::unop(int op, const Value& a) {
@@ -2637,6 +2788,7 @@ Value Interp::unop(int op, const Value& a) {
         return r;
     }
     if (isKind(a, Kind::Matrix)) return matrixUnop(*this, op, a);
+    if (isTensor(a)) return tensorUnop(*this, op, a);
     if (isKind(a, Kind::Instance)) {
         const char* n = op == OP_NEG ? "__neg__" : op == OP_POS ? "__pos__" : "__invert__";
         int id = intern(n);
@@ -2726,9 +2878,7 @@ void Interp::iterate(const Value& v, const std::function<bool(const Value&)>& f)
                 if (isKind(r, Kind::Instance) && findInstanceMethod(as<InstanceObj>(r), nx)) {
                     for (;;) {
                         Value x;
-                        try { Args b; x = callMethod(r, nx, b); }
-                        catch (AxThrow& e) { if (isInstance(e.exc, cls("StopIteration"))) return; throw; }
-                        if (!f(x)) return;
+                        if (!iterNext(r, x) || !f(x)) return;
                     }
                 }
                 iterate(r, f);
@@ -2737,9 +2887,7 @@ void Interp::iterate(const Value& v, const std::function<bool(const Value&)>& f)
             if (findInstanceMethod(inst, nx)) {
                 for (;;) {
                     Value x;
-                    try { Args b; x = callMethod(v, nx, b); }
-                    catch (AxThrow& e) { if (isInstance(e.exc, cls("StopIteration"))) return; throw; }
-                    if (!f(x)) return;
+                    if (!iterNext(v, x) || !f(x)) return;
                 }
             }
             break;
@@ -2747,6 +2895,21 @@ void Interp::iterate(const Value& v, const std::function<bool(const Value&)>& f)
         default: break;
     }
     raise("TypeError", "obiekt typu '" + typeName(v) + "' nie jest iterowalny");
+}
+
+bool Interp::iterNext(const Value& iterator, Value& out) {
+    static const int nx = N("__next__");
+    static ClassObj* stop = cls("StopIteration");
+    try {
+        ArgsLease a;
+        out = callMethodE(iterator, nx, *a.a);
+    } catch (AxThrow& e) {
+        out = failWith(e.exc);
+    }
+    if (!out.isErr()) return true;
+    if (!isInstance(pending, stop)) throwPending();
+    pending = Value();
+    return false;
 }
 
 std::vector<Value> Interp::toVector(const Value& v) {
@@ -2913,7 +3076,8 @@ bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* co
     if (n == "Task") return isKind(v, Kind::Task);
     if (n == "Query" || n == "Iterable" || n == "Queryable") return true;
     if (n == "bytes") return isKind(v, Kind::Bytes);
-    if (n == "tensor" || n == "buffer" || n == "vec" || n == "ptr" || n == "cstr" || n == "Mutex" ||
+    if (n == "tensor") return tensorCheck(*this, v, t, env, conv);
+    if (n == "buffer" || n == "vec" || n == "ptr" || n == "cstr" || n == "Mutex" ||
         n == "Atomic" || n == "Channel")
         return true;
     if (!n.empty() && std::isdigit((unsigned char)n[0])) return true;
@@ -2996,6 +3160,7 @@ Value Interp::zeroValue(TypeNode* t) {
     if (n == "dict") return mkDict();
     if (n == "set") return Value::obj(makeObj<SetObj>());
     if (n == "tuple") return mkTuple();
+    if (n == "tensor") return tensorZero(*this, t);
     return Value();
 }
 
@@ -3026,7 +3191,7 @@ Value Interp::runModuleSource(const std::string& src, const std::string& file, c
     std::vector<std::pair<Node*, EnvRef>> defers;
     deferStack.push_back(&defers);
     try {
-        Sig r = execStatements(prog, env);
+        Sig r = hard(execStatements(prog, env));
         if (r == Sig::Return) raise("SyntaxError", "'return' poza funkcją");
         if (r == Sig::Break || r == Sig::Continue) raise("SyntaxError", "'break'/'continue' poza pętlą");
     } catch (...) {
@@ -3329,7 +3494,7 @@ int Interp::runTests(const std::vector<std::string>& files, const std::string& f
             curFile = t.file;
             try {
                 if (t.node->fn) err = runProperty(t.node, t.env, name, path);
-                else execBlock(t.node->a, t.env, true);
+                else hard(execBlock(t.node->a, t.env, true));
             } catch (AxThrow& e) {
                 err = formatException(e.exc);
             } catch (SyntaxError& se) {

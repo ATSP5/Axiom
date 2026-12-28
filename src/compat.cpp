@@ -283,7 +283,7 @@ Value cEval(Interp& I, Value, Args& a) {
     Node* prog;
     try { prog = parseSource("__wynik__ = (" + src + ");", "<eval>"); }
     catch (SyntaxError& se) { I.raise("SyntaxError", std::string("eval(): ") + se.what()); }
-    I.execStatements(prog, env);
+    I.hard(I.execStatements(prog, env));
     Var* r = env->find(intern("__wynik__"));
     return r ? r->v : Value();
 }

@@ -93,7 +93,7 @@ using Ref = Ptr<Object>;
 
 // 16 bajtów: znacznik typu + dane. Pole `o` wolno czytać tylko, gdy t == T::Obj.
 struct Value {
-    enum class T : uint8_t { None, Bool, Int, Float, Obj };
+    enum class T : uint8_t { None, Bool, Int, Float, Obj, Err };   // Err: patrz Interp::fail
     T t = T::None;
     union { bool b; int64_t i; double f; Ref o; };
 
@@ -137,6 +137,8 @@ struct Value {
     bool isFloat() const { return t == T::Float; }
     bool isNum() const { return t == T::Int || t == T::Float || t == T::Bool; }
     bool isObj() const { return t == T::Obj; }
+    bool isErr() const { return t == T::Err; }
+    static Value err() { Value x; x.t = T::Err; return x; }
     double num() const { return t == T::Float ? f : t == T::Int ? (double)i : (double)b; }
 };
 
@@ -397,6 +399,7 @@ struct ClassObj : Object {
     std::unordered_map<std::string, Value> specs;   // pamięć podręczna Box<int>, Box<str>...
     TypeBindings allBindings;                 // wszystkie powiązania z MRO (cache)
     bool bindingsBuilt = false;
+    bool complete = false;                    // sprawdzono, że ma wszystkie metody abstrakcyjne
     EnvRef typeEnv;                           // defEnv + powiązania typów (cache)
     ClassObj* builtinBase = nullptr;          // class X(list): typ wbudowany, którego wartość obiekt opakowuje
     // modyfikatory składowych (zadeklarowanych w tej klasie)
@@ -411,11 +414,14 @@ struct ClassObj : Object {
     bool isSubclassOf(const ClassObj* other) const;
 };
 
+// Wpis śladu wywołań; tekst powstaje dopiero przy wypisywaniu wyjątku.
+struct TraceLine { const std::string* file; int line; const FuncDecl* fn; };   // fn: wywoływana funkcja albo nullptr
+
 struct InstanceObj : Object {
     ClassObj* cls;
     Ref clsRef;
     std::vector<std::pair<int, Value>> fields;
-    std::vector<std::string> traceback;   // tylko dla wyjątków
+    std::vector<TraceLine> traceback;   // tylko dla wyjątków
     InstanceObj(ClassObj* c, Ref cr) : Object(Kind::Instance), cls(c), clsRef(std::move(cr)) {}
     Value* field(int name) {
         for (auto& f : fields) if (f.first == name) return &f.second;

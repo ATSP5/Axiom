@@ -1,0 +1,23 @@
+narzedzia/wlasnosc_aliasy.ax:18:28: błąd własności: metoda 'append' zmienia zawartość parametru 'xs' (przez 'y'), który funkcja 'zle1' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:19:30: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'b[0]'), który funkcja 'zle2' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:20:33: błąd własności: metoda 'append' zmienia zawartość parametru 'cfg' (przez 'l'), który funkcja 'zle3' tylko pożycza do odczytu — zadeklaruj: mut cfg
+narzedzia/wlasnosc_aliasy.ax:21:36: błąd własności: metoda 'append' zmienia zawartość parametru 'xs' (przez 'ys[0]'), który funkcja 'zle4' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:22:35: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'a'), który funkcja 'zle5' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:23:37: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'd[...]'), który funkcja 'zle6' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:24:31: błąd własności: przypisanie do pola zmienia zawartość parametru 'xs' (przez 'x'), który funkcja 'zle7' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:25:37: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'p.dane'), który funkcja 'zle8' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:26:49: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'b[0]'), który funkcja 'zle9' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:27:48: błąd własności: metoda 'append' zmienia zawartość parametru 'xs' (przez 'x'), który funkcja 'zle10' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:28:43: błąd własności: metoda 'append' zmienia zawartość parametru 'd' (przez 'v'), który funkcja 'zle11' tylko pożycza do odczytu — zadeklaruj: mut d
+narzedzia/wlasnosc_aliasy.ax:29:49: błąd własności: metoda 'append' zmienia zawartość parametru 'xs' (przez 'ys[0]'), który funkcja 'zle12' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:30:63: błąd własności: przypisanie do pola zmienia parametr 'wezel' (przez 'w'), który funkcja 'zle13' tylko pożycza do odczytu — zadeklaruj: mut wezel
+narzedzia/wlasnosc_aliasy.ax:33:39: błąd własności: wywołanie 'dodaj' zmienia parametr 'xs' (przez 'p'), który funkcja 'zle14' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:34:57: błąd własności: wywołanie 'dodaj' zmienia parametr 'xs' (przez 'p'), który funkcja 'zle15' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:35:40: błąd własności: metoda 'append' zmienia parametr 'xs' (przez 'ys'), który funkcja 'zle16' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:36:33: błąd własności: wywołanie 'dopisz_do_kazdej' zmienia parametr 'xs' (przez '...'), który funkcja 'zle17' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:37:46: błąd własności: przekazanie do 'mut xs' w 'dopisz' zmienia parametr 'xs', który funkcja 'zle18' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc_aliasy.ax:40:32: błąd własności: nie można oddać 'ys': to pożyczony parametr 'xs' — zadeklaruj: move xs
+narzedzia/wlasnosc_aliasy.ax:41:41: błąd własności: zmienna 'b' wskazuje ten sam obiekt, który został oddany (move) w linii 41
+narzedzia/wlasnosc_aliasy.ax:42:35: błąd własności: '...' prowadzi do obiektu 'a', który wywołanie 'mieszaj' zmienia (mut a)
+narzedzia/wlasnosc_aliasy.ax:43:45: błąd własności: zmiana 'b' w pętli, która przechodzi po tym samym obiekcie (linia 43) — przejdź po kopii: list(...)
+[exit 1]

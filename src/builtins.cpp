@@ -63,7 +63,7 @@ static Value ctorInt(Interp& I, Value, Args& a) {
     if (v.isInt() || isKind(v, Kind::BigInt)) return v;
     if (v.isBool()) return Value::integer(v.b);
     if (v.isFloat()) {
-        if (std::isnan(v.f) || std::isinf(v.f)) I.raise("ValueError", "nie można zamienić " + fmtFloat(v.f) + " na int");
+        if (std::isnan(v.f) || std::isinf(v.f)) return I.fail("ValueError", "nie można zamienić " + fmtFloat(v.f) + " na int");
         if (std::fabs(v.f) >= 9.2233720368547758e18) {
             char buf[400];
             std::snprintf(buf, sizeof buf, "%.0f", std::trunc(v.f));
@@ -75,7 +75,7 @@ static Value ctorInt(Interp& I, Value, Args& a) {
         std::string s = as<StrObj>(v)->s;
         s.erase(std::remove(s.begin(), s.end(), '_'), s.end());
         size_t b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
-        if (b == std::string::npos) I.raise("ValueError", "niepoprawny literał int: ''");
+        if (b == std::string::npos) return I.fail("ValueError", "niepoprawny literał int: ''");
         s = s.substr(b, e - b + 1);
         int base = (int)baseV.i;
         const char* p = s.c_str();
@@ -88,7 +88,7 @@ static Value ctorInt(Interp& I, Value, Args& a) {
         char* end;
         errno = 0;
         unsigned long long x = std::strtoull(p, &end, base);
-        if (*end || end == p) I.raise("ValueError", "niepoprawny literał int o podstawie " + std::to_string(base) + ": " + I.repr(v));
+        if (*end || end == p) return I.fail("ValueError", "niepoprawny literał int o podstawie " + std::to_string(base) + ": " + I.repr(v));
         if (errno == ERANGE || x > (unsigned long long)INT64_MAX + (neg ? 1 : 0))
             return parseBigInt(std::string(neg ? "-" : "") + p, base);   // dowolna precyzja
         return Value::integer(neg ? (int64_t)(0 - x) : (int64_t)x);
@@ -97,7 +97,7 @@ static Value ctorInt(Interp& I, Value, Args& a) {
         int n = N("__int__");
         if (I.hasMethod(v, n)) { Args b; return I.callMethod(v, n, b); }
     }
-    I.raise("TypeError", "nie można zamienić '" + I.typeName(v) + "' na int");
+    return I.fail("TypeError", "nie można zamienić '" + I.typeName(v) + "' na int");
 }
 
 static Value ctorFloat(Interp& I, Value, Args& a) {
@@ -109,7 +109,7 @@ static Value ctorFloat(Interp& I, Value, Args& a) {
     if (isKind(v, Kind::Str)) {
         std::string s = as<StrObj>(v)->s;
         size_t b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
-        if (b == std::string::npos) I.raise("ValueError", "niepoprawny literał float: ''");
+        if (b == std::string::npos) return I.fail("ValueError", "niepoprawny literał float: ''");
         s = s.substr(b, e - b + 1);
         std::string low = strLower(s);
         if (low == "inf" || low == "+inf" || low == "infinity") return Value::flt(INFINITY);
@@ -118,14 +118,14 @@ static Value ctorFloat(Interp& I, Value, Args& a) {
         s.erase(std::remove(s.begin(), s.end(), '_'), s.end());
         char* end;
         double d = std::strtod(s.c_str(), &end);
-        if (*end || end == s.c_str()) I.raise("ValueError", "niepoprawny literał float: " + I.repr(v));
+        if (*end || end == s.c_str()) return I.fail("ValueError", "niepoprawny literał float: " + I.repr(v));
         return Value::flt(d);
     }
     if (isKind(v, Kind::Instance)) {
         int n = N("__float__");
         if (I.hasMethod(v, n)) { Args b; return I.callMethod(v, n, b); }
     }
-    I.raise("TypeError", "nie można zamienić '" + I.typeName(v) + "' na float");
+    return I.fail("TypeError", "nie można zamienić '" + I.typeName(v) + "' na float");
 }
 
 static Value ctorStr(Interp& I, Value, Args& a) {
@@ -170,7 +170,7 @@ static Value ctorRange(Interp& I, Value, Args& a) {
     int64_t lo = 0, hi, st = 1;
     if (a.pos.size() == 1) hi = argInt(I, a, 0, "range");
     else { lo = argInt(I, a, 0, "range"); hi = argInt(I, a, 1, "range"); if (a.pos.size() == 3) st = argInt(I, a, 2, "range"); }
-    if (st == 0) I.raise("ValueError", "range(): krok nie może być zerem");
+    if (st == 0) return I.fail("ValueError", "range(): krok nie może być zerem");
     return Value::obj(makeObj<RangeObj>(lo, hi, st));
 }
 static Value ctorType(Interp& I, Value, Args& a) {
@@ -205,12 +205,12 @@ static Value ctorNoInstance(Interp& I, Value self, Args&) {
 
 // ======================================================================= wyjątki
 static Value excInit(Interp& I, Value self, Args& a) {
+    static const int args = N("args"), message = N("message");
     auto* inst = as<InstanceObj>(self);
-    inst->setField(N("args"), mkTuple(a.pos));
-    std::string msg;
-    if (a.pos.size() == 1) msg = I.str(a.pos[0]);
-    else if (a.pos.size() > 1) msg = I.repr(mkTuple(a.pos));
-    inst->setField(N("message"), mkStr(msg));
+    Value msg = a.pos.size() == 1 ? (isKind(a.pos[0], Kind::Str) ? a.pos[0] : mkStr(I.str(a.pos[0])))
+              : mkStr(a.pos.empty() ? std::string() : I.repr(mkTuple(a.pos)));
+    inst->setField(args, mkTuple(a.pos));
+    inst->setField(message, std::move(msg));
     for (auto& kv : a.kw) inst->setField(kv.first, kv.second);
     return Value();
 }
@@ -252,10 +252,10 @@ static Value bInput(Interp& I, Value, Args& a) {
     argCount(I, a, 0, 1, "input");
     if (g_inputHook) {
         std::string line;
-        if (!g_inputHook(a.pos.empty() ? "" : I.str(a.pos[0]), line)) I.raise("EOFError", "koniec danych wejściowych");
+        if (!g_inputHook(a.pos.empty() ? "" : I.str(a.pos[0]), line)) return I.fail("EOFError", "koniec danych wejściowych");
         return mkStr(line);
     }
-    if (g_outputHook) I.raise("RuntimeError", "input() nie jest dostępne w debugerze VS Code — uruchom skrypt w terminalu");
+    if (g_outputHook) return I.fail("RuntimeError", "input() nie jest dostępne w debugerze VS Code — uruchom skrypt w terminalu");
     if (!a.pos.empty()) writeOut(I.str(a.pos[0]));
     std::fflush(stdout);
     std::string line;
@@ -266,7 +266,7 @@ static Value bInput(Interp& I, Value, Args& a) {
         if (c == '\n') break;
         line += (char)c;
     }
-    if (!any) I.raise("EOFError", "koniec danych wejściowych");
+    if (!any) return I.fail("EOFError", "koniec danych wejściowych");
     if (!line.empty() && line.back() == '\r') line.pop_back();
     return mkStr(line);
 }
@@ -276,17 +276,19 @@ static Value bLen(Interp& I, Value, Args& a) { argCount(I, a, 1, 1, "len"); retu
 // next(generator[, domyślna]) — następna wartość generatora
 static Value bNext(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 2, "next");
-    if (!isKind(a.pos[0], Kind::Generator)) I.raise("TypeError", "next(): oczekiwano generatora, nie '" + I.typeName(a.pos[0]) + "'");
+    if (!isKind(a.pos[0], Kind::Generator)) return I.fail("TypeError", "next(): oczekiwano generatora, nie '" + I.typeName(a.pos[0]) + "'");
     Value out;
-    if (I.genNext(as<GeneratorObj>(a.pos[0]), Value(), out)) return out;
+    const int r = I.genNextE(as<GeneratorObj>(a.pos[0]), Value(), out);
+    if (r) return r > 0 ? out : Value::err();
     if (a.pos.size() > 1) return a.pos[1];
-    I.raise("StopIteration", "generator '" + as<GeneratorObj>(a.pos[0])->name + "' się zakończył");
+    return I.fail("StopIteration", "generator '" + as<GeneratorObj>(a.pos[0])->name + "' się zakończył");
 }
 static Value genSend(Interp& I, Value self, Args& a) {
     argCount(I, a, 1, 1, "send");
     Value out;
-    if (I.genNext(as<GeneratorObj>(self), a.pos[0], out)) return out;
-    I.raise("StopIteration", "generator się zakończył");
+    const int r = I.genNextE(as<GeneratorObj>(self), a.pos[0], out);
+    if (r) return r > 0 ? out : Value::err();
+    return I.fail("StopIteration", "generator się zakończył");
 }
 static Value genClose(Interp&, Value self, Args&) { as<GeneratorObj>(self)->finished = true; return Value(); }
 
@@ -300,7 +302,7 @@ static Value bAbs(Interp& I, Value, Args& a) {
     if (isKind(v, Kind::Matrix)) return matrixPart(I, v, 'a');   // moduł, także dla macierzy zespolonych
     int n = N("__abs__");
     if (I.hasMethod(v, n)) { Args b; return I.callMethod(v, n, b); }
-    I.raise("TypeError", "abs() nie obsługuje typu '" + I.typeName(v) + "'");
+    return I.fail("TypeError", "abs() nie obsługuje typu '" + I.typeName(v) + "'");
 }
 
 static Value minMax(Interp& I, Args& a, bool isMin) {
@@ -439,7 +441,7 @@ static Value bRound(Interp& I, Value, Args& a) {
     double d = argNum(I, a, 0, "round");
     if (nd.isNone()) {
         double r = std::nearbyint(d);
-        if (std::isnan(r) || std::isinf(r)) I.raise("ValueError", "nie można zaokrąglić " + fmtFloat(d) + " do int");
+        if (std::isnan(r) || std::isinf(r)) return I.fail("ValueError", "nie można zaokrąglić " + fmtFloat(d) + " do int");
         return Value::integer((int64_t)r);
     }
     double m = std::pow(10.0, (double)nd.i);
@@ -455,8 +457,8 @@ static Value bPow(Interp& I, Value, Args& a) {
     argCount(I, a, 2, 3, "pow");
     if (a.pos.size() == 3) {
         int64_t b = argInt(I, a, 0, "pow"), e = argInt(I, a, 1, "pow"), m = argInt(I, a, 2, "pow");
-        if (m == 0) I.raise("ValueError", "pow(): moduł nie może być zerem");
-        if (e < 0) I.raise("ValueError", "pow(): ujemny wykładnik z modułem");
+        if (m == 0) return I.fail("ValueError", "pow(): moduł nie może być zerem");
+        if (e < 0) return I.fail("ValueError", "pow(): ujemny wykładnik z modułem");
         uint64_t r = 1 % (uint64_t)std::llabs(m), base = (uint64_t)(((b % m) + m) % m);
         uint64_t mm = (uint64_t)std::llabs(m);
         auto mulmod = [&](uint64_t x, uint64_t y) {
@@ -476,13 +478,13 @@ static Value bDivmod(Interp& I, Value, Args& a) {
 static Value bOrd(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "ord");
     auto cps = utf8Decode(argStr(I, a, 0, "ord"));
-    if (cps.size() != 1) I.raise("TypeError", "ord() wymaga pojedynczego znaku");
+    if (cps.size() != 1) return I.fail("TypeError", "ord() wymaga pojedynczego znaku");
     return Value::integer(cps[0]);
 }
 static Value bChr(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "chr");
     int64_t c = argInt(I, a, 0, "chr");
-    if (c < 0 || c > 0x10FFFF) I.raise("ValueError", "chr(): wartość poza zakresem Unicode");
+    if (c < 0 || c > 0x10FFFF) return I.fail("ValueError", "chr(): wartość poza zakresem Unicode");
     std::string s; utf8Append(s, (uint32_t)c); return mkStr(s);
 }
 static Value radix(Interp& I, Args& a, const char* fn, const char* spec, const char* prefix) {
@@ -514,11 +516,11 @@ static Value bIsinstance(Interp& I, Value, Args& a) {
         for (auto& x : as<TupleObj>(c)->items) if (isKind(x, Kind::Class) && I.isInstance(a.pos[0], as<ClassObj>(x))) return Value::boolean(true);
         return Value::boolean(false);
     }
-    I.raise("TypeError", "isinstance(): drugi argument musi być typem lub krotką typów");
+    return I.fail("TypeError", "isinstance(): drugi argument musi być typem lub krotką typów");
 }
 static Value bIssubclass(Interp& I, Value, Args& a) {
     argCount(I, a, 2, 2, "issubclass");
-    if (!isKind(a.pos[0], Kind::Class) || !isKind(a.pos[1], Kind::Class)) I.raise("TypeError", "issubclass() wymaga typów");
+    if (!isKind(a.pos[0], Kind::Class) || !isKind(a.pos[1], Kind::Class)) return I.fail("TypeError", "issubclass() wymaga typów");
     return Value::boolean(as<ClassObj>(a.pos[0])->isSubclassOf(as<ClassObj>(a.pos[1])));
 }
 static Value bGetattr(Interp& I, Value, Args& a) {
@@ -546,10 +548,10 @@ static Value bOpen(Interp& I, Value, Args& a) {
     if (mode.find('r') != std::string::npos) cm = "rb";
     else if (mode.find('w') != std::string::npos) cm = "wb";
     else if (mode.find('a') != std::string::npos) cm = "ab";
-    else I.raise("ValueError", "open(): niepoprawny tryb '" + mode + "'");
+    else return I.fail("ValueError", "open(): niepoprawny tryb '" + mode + "'");
     if (mode.find('+') != std::string::npos) cm += "+";
     std::FILE* f = openFileUtf8(path, cm.c_str());
-    if (!f) I.raise("FileNotFoundError", "nie można otworzyć pliku '" + path + "'");
+    if (!f) return I.fail("FileNotFoundError", "nie można otworzyć pliku '" + path + "'");
     auto fo = makeObj<FileObj>();
     fo->fp = f;
     fo->path = path;
@@ -564,7 +566,7 @@ static Value bExit(Interp& I, Value, Args& a) {
 }
 static Value bAssert(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 2, "assert");
-    if (!I.truthy(a.pos[0])) I.raise("AssertionError", a.pos.size() > 1 ? I.str(a.pos[1]) : "asercja nie powiodła się");
+    if (!I.truthy(a.pos[0])) return I.fail("AssertionError", a.pos.size() > 1 ? I.str(a.pos[1]) : "asercja nie powiodła się");
     return Value();
 }
 static Value bGather(Interp& I, Value, Args& a) {
@@ -589,9 +591,6 @@ static Value directive(Interp& I, Value self, Args& a) {
 }
 
 // moduły-zaślepki dla funkcji z późniejszych etapów
-static Value notYet(Interp& I, Value self, Args&) {
-    I.raise("NotImplementedError", I.str(self));
-}
 
 // ======================================================================= metody: str
 #define METHOD(name) static Value name(Interp& I, Value self, Args& a)
@@ -1220,7 +1219,7 @@ static Value mathFn1(Interp& I, Value self, Args& a) {
             {"radians", [](double x) { return x / 57.29577951308232; }},
         };
         for (auto& f : fns) if (n == f.first) return matrixMap(I, a.pos[0], f.second);
-        I.raise("TypeError", n + "() nie obsługuje macierzy");
+        return I.fail("TypeError", n + "() nie obsługuje macierzy");
     }
     {
         Value cr;
@@ -1228,26 +1227,26 @@ static Value mathFn1(Interp& I, Value self, Args& a) {
     }
     double x = argNum(I, a, 0, as<StrObj>(self)->s.c_str());
     double r;
-    if (n == "sqrt") { if (x < 0) I.raise("ValueError", "sqrt() z liczby ujemnej"); r = std::sqrt(x); }
+    if (n == "sqrt") { if (x < 0) return I.fail("ValueError", "sqrt() z liczby ujemnej"); r = std::sqrt(x); }
     else if (n == "sin") r = std::sin(x); else if (n == "cos") r = std::cos(x); else if (n == "tan") r = std::tan(x);
     else if (n == "asin") r = std::asin(x); else if (n == "acos") r = std::acos(x); else if (n == "atan") r = std::atan(x);
     else if (n == "sinh") r = std::sinh(x); else if (n == "cosh") r = std::cosh(x); else if (n == "tanh") r = std::tanh(x);
     else if (n == "exp") r = std::exp(x);
-    else if (n == "log10") { if (x <= 0) I.raise("ValueError", "log10() z liczby niedodatniej"); r = std::log10(x); }
-    else if (n == "log2") { if (x <= 0) I.raise("ValueError", "log2() z liczby niedodatniej"); r = std::log2(x); }
+    else if (n == "log10") { if (x <= 0) return I.fail("ValueError", "log10() z liczby niedodatniej"); r = std::log10(x); }
+    else if (n == "log2") { if (x <= 0) return I.fail("ValueError", "log2() z liczby niedodatniej"); r = std::log2(x); }
     else if (n == "fabs") r = std::fabs(x);
     else if (n == "degrees") r = x * 180.0 / 3.14159265358979323846;
     else if (n == "radians") r = x * 3.14159265358979323846 / 180.0;
     else if (n == "floor" || n == "ceil" || n == "trunc") {
         double v = n == "floor" ? std::floor(x) : n == "ceil" ? std::ceil(x) : std::trunc(x);
         if (a.pos[0].isInt()) return a.pos[0];
-        if (!std::isfinite(v)) I.raise("OverflowError", "nie można zamienić nieskończoności na int");
+        if (!std::isfinite(v)) return I.fail("OverflowError", "nie można zamienić nieskończoności na int");
         return Value::integer((int64_t)v);
     }
     else if (n == "isnan") return Value::boolean(std::isnan(x));
     else if (n == "isinf") return Value::boolean(std::isinf(x));
     else if (n == "isfinite") return Value::boolean(std::isfinite(x));
-    else I.raise("AttributeError", n);
+    else return I.fail("AttributeError", n);
     return Value::flt(r);
 }
 static Value mathLog(Interp& I, Value, Args& a) {
@@ -1255,7 +1254,7 @@ static Value mathLog(Interp& I, Value, Args& a) {
     if (a.pos.size() == 1 && isKind(a.pos[0], Kind::Matrix)) return matrixMap(I, a.pos[0], [](double x) { return std::log(x); });
     if (a.pos.size() == 1) { Value cr; if (complexMath(I, "log", a.pos[0], cr)) return cr; }
     double x = argNum(I, a, 0, "log");
-    if (x <= 0) I.raise("ValueError", "log() z liczby niedodatniej");
+    if (x <= 0) return I.fail("ValueError", "log() z liczby niedodatniej");
     if (a.pos.size() == 2) return Value::flt(std::log(x) / std::log(argNum(I, a, 1, "log")));
     return Value::flt(std::log(x));
 }
@@ -1265,7 +1264,7 @@ static Value mathHypot(Interp& I, Value, Args& a) { double s = 0; for (size_t i 
 static Value mathIsqrt(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "isqrt");
     int64_t n = argInt(I, a, 0, "isqrt");
-    if (n < 0) I.raise("ValueError", "isqrt() z liczby ujemnej");
+    if (n < 0) return I.fail("ValueError", "isqrt() z liczby ujemnej");
     int64_t r = (int64_t)std::sqrt((double)n);
     while (r * r > n) r--;
     while ((r + 1) * (r + 1) <= n) r++;
@@ -1300,7 +1299,7 @@ static Value mathLcm(Interp& I, Value, Args& a) {
 static Value mathFactorial(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "factorial");
     int64_t n = argInt(I, a, 0, "factorial");
-    if (n < 0) I.raise("ValueError", "factorial() z liczby ujemnej");
+    if (n < 0) return I.fail("ValueError", "factorial() z liczby ujemnej");
     Value r = Value::integer(1);
     for (int64_t k = 2; k <= n; k++) r = I.binop(OP_MUL, r, Value::integer(k));
     return r;
@@ -1325,7 +1324,7 @@ static Value rndRandom(Interp&, Value, Args&) { return Value::flt(std::uniform_r
 static Value rndRandint(Interp& I, Value, Args& a) {
     argCount(I, a, 2, 2, "randint");
     int64_t lo = argInt(I, a, 0, "randint"), hi = argInt(I, a, 1, "randint");
-    if (lo > hi) I.raise("ValueError", "randint(): pusty zakres");
+    if (lo > hi) return I.fail("ValueError", "randint(): pusty zakres");
     return Value::integer(std::uniform_int_distribution<int64_t>(lo, hi)(rng()));
 }
 static Value rndUniform(Interp& I, Value, Args& a) {
@@ -1336,12 +1335,12 @@ static Value rndUniform(Interp& I, Value, Args& a) {
 static Value rndChoice(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "choice");
     auto v = I.toVector(a.pos[0]);
-    if (v.empty()) I.raise("IndexError", "choice() z pustej sekwencji");
+    if (v.empty()) return I.fail("IndexError", "choice() z pustej sekwencji");
     return v[std::uniform_int_distribution<size_t>(0, v.size() - 1)(rng())];
 }
 static Value rndShuffle(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "shuffle");
-    if (!isKind(a.pos[0], Kind::List)) I.raise("TypeError", "shuffle() wymaga listy");
+    if (!isKind(a.pos[0], Kind::List)) return I.fail("TypeError", "shuffle() wymaga listy");
     auto& it = as<ListObj>(a.pos[0])->items;
     std::shuffle(it.begin(), it.end(), rng());
     return Value();
@@ -1562,17 +1561,8 @@ void Interp::installBuiltins() {
     }
     // `@parallel` — słowo kluczowe w wyrażeniach, ale jako dekorator jest nazwą (patrz parser)
     def("cpu", mkStr("cpu"));
-    auto stub = [&](const char* mod, std::initializer_list<const char*> names, const char* stage) {
-        auto m = makeObj<ModuleObj>(mod);
-        for (const char* n : names) {
-            auto b = makeObj<BuiltinObj>(std::string(mod) + "." + n, notYet);
-            b->data = mkStr(std::string(mod) + "." + n + "(): " + stage);
-            m->natives[intern(n)] = Value::obj(b);
-        }
-        def(mod, Value::obj(m));
-    };
     installCuda(*this, builtins);   // @cuda, @device, moduły cuda i gpu, buffer<T>
-    stub("tensor", {"zeros", "ones", "empty", "rand", "from_list", "arange"}, "tensory będą dostępne w etapie 5");
+    installTensor(*this, builtins);
 }
 
 } // namespace ax

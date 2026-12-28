@@ -36,7 +36,8 @@ namespace {
 // ======================================================================= interfejs binarny (wspólny z kodem generowanym)
 struct AxMatH { double* d; int64_t r, c; void* h; };
 struct AxArrH { void* p; int64_t n; };
-union AxValH { int64_t i; double f; AxMatH m; AxArrH a; };
+struct AxTenH { void* p; int64_t ds[8]; };
+union AxValH { int64_t i; double f; AxMatH m; AxArrH a; AxTenH t; };
 struct AxCtxH { int err; char msg[256]; void* host; void (*mat_new)(AxCtxH*, int64_t, int64_t, double, AxMatH*); };
 using JitFnPtr = int (*)(AxCtxH*, const AxValH*, const AxValH*, AxValH*);
 
@@ -60,7 +61,10 @@ const char* kPrelude1 = R"AXP(
 struct AxMat { double* d; int64_t r, c; void* h; };
 struct AxArrF { double* p; int64_t n; };
 struct AxArrI { int64_t* p; int64_t n; };
-union AxVal { int64_t i; double f; AxMat m; AxArrF af; AxArrI ai; };
+template <class T, int R> struct AxTen { T* p; int64_t d[R], s[R]; };
+struct AxTenV { void* p; int64_t ds[8]; };
+union AxVal { int64_t i; double f; AxMat m; AxArrF af; AxArrI ai; AxTenV t; };
+template <class A> static inline A ax_ten(const AxTenV& v) { A a; memcpy(&a, &v, sizeof a); return a; }
 struct AxCtx { int err; char msg[256]; void* host; void (*mat_new)(AxCtx*, int64_t, int64_t, double, AxMat*); };
 struct AxErr { int kind; char msg[256]; };
 [[noreturn]] static void ax_throw(int kind, const char* fmt, long long a = 0) { AxErr e; e.kind = kind; snprintf(e.msg, sizeof e.msg, fmt, a); throw e; }
@@ -95,6 +99,15 @@ static inline double& ax_at2(const AxMat& m, int64_t i, int64_t j) { if (i < 0) 
 static inline double& ax_at1(const AxMat& m, int64_t i) { if (i < 0) i += m.r * m.c; return m.d[i]; }
 template <class A> static inline auto& ax_el(const A& a, int64_t i) { if (i < 0) i += a.n; return a.p[i]; }
 #endif
+#ifndef AX_NOCHECK
+static inline int64_t ax_dim(int64_t d, int64_t s, int64_t i) { const int64_t k = i < 0 ? i + d : i; if ((uint64_t)k >= (uint64_t)d) ax_throw(2, "indeks tensora poza zakresem (rozmiar wymiaru: %lld)", d); return k * s; }
+#else
+static inline int64_t ax_dim(int64_t d, int64_t s, int64_t i) { return (i < 0 ? i + d : i) * s; }
+#endif
+template <class T> static inline T& ax_at(const AxTen<T, 1>& a, int64_t i) { return a.p[ax_dim(a.d[0], a.s[0], i)]; }
+template <class T> static inline T& ax_at(const AxTen<T, 2>& a, int64_t i, int64_t j) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j)]; }
+template <class T> static inline T& ax_at(const AxTen<T, 3>& a, int64_t i, int64_t j, int64_t k) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j) + ax_dim(a.d[2], a.s[2], k)]; }
+template <class T> static inline T& ax_at(const AxTen<T, 4>& a, int64_t i, int64_t j, int64_t k, int64_t l) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j) + ax_dim(a.d[2], a.s[2], k) + ax_dim(a.d[3], a.s[3], l)]; }
 static inline int64_t ax_len(const AxMat& m) { return (m.r == 1 || m.c == 1) ? m.r * m.c : m.r; }
 static inline AxMat ax_newmat(AxCtx* ctx, int64_t r, int64_t c, double fill) { if (r < 0 || c < 0) ax_throw(3, "wymiary nie mogą być ujemne"); AxMat m; m.h = nullptr; ctx->mat_new(ctx, r, c, fill, &m); if (!m.h) ax_throw(6, "nie można utworzyć macierzy"); return m; }
 #ifdef AX_PARALLEL
@@ -139,7 +152,8 @@ int errorKind(const std::string& cls) {
 
 // ======================================================================= typy
 // F32 i bufory występują tylko w kernelach @cuda (w kodzie @jit f32 to double zaokrąglany przy zapisie)
-enum class JT : uint8_t { None, Void, Bool, I64, F32, F64, Mat, ArrF, ArrI, BufF32, BufF64, BufI32, BufI64, BufU8 };
+enum class JT : uint8_t { None, Void, Bool, I64, F32, F64, Mat, ArrF, ArrI, BufF32, BufF64, BufI32, BufI64, BufU8,
+                          Ten0 = 16 /* tensor: Ten0 + typ * 4 + wymiary - 1; typ: f32, f64, i32, i64, u8, bool */, TenEnd = 40 };
 
 struct Rng { bool on = false; int64_t lo = 0, hi = 0; std::string name; bool f32 = false; };
 
@@ -148,9 +162,21 @@ struct NotCompilable { std::string why; int line; };
 
 bool isNum(JT t) { return t == JT::Bool || t == JT::I64 || t == JT::F32 || t == JT::F64; }
 bool isFlt(JT t) { return t == JT::F32 || t == JT::F64; }
-bool isBuf(JT t) { return t >= JT::BufF32; }
+bool isBuf(JT t) { return t >= JT::BufF32 && t <= JT::BufU8; }
+bool isTen(JT t) { return t >= JT::Ten0; }
+int tenRank(JT t) { return ((int)t - (int)JT::Ten0) % 4 + 1; }
+int tenElem(JT t) { return ((int)t - (int)JT::Ten0) / 4; }
+// typ elementu w wyrażeniach; f32 poza kernelem to double (wartość jest zaokrąglana przy zapisie)
+JT tenElemType(JT t, bool gpu) { const int e = tenElem(t); return e == 0 ? (gpu ? JT::F32 : JT::F64) : e == 1 ? JT::F64 : e == 5 ? JT::Bool : JT::I64; }
 JT bufElem(JT t) { return t == JT::BufF32 ? JT::F32 : t == JT::BufF64 ? JT::F64 : JT::I64; }
 const char* ctype(JT t) {
+    if (isTen(t)) {
+        static std::string names[24];
+        static const char* el[] = {"float", "double", "int", "int64_t", "unsigned char", "bool"};
+        std::string& s = names[(int)t - (int)JT::Ten0];
+        if (s.empty()) s = std::string("AxTen<") + el[tenElem(t)] + ", " + std::to_string(tenRank(t)) + ">";
+        return s.c_str();
+    }
     switch (t) {
         case JT::Void: return "void";
         case JT::Bool: return "bool";
@@ -168,11 +194,21 @@ const char* ctype(JT t) {
         default: return "void";
     }
 }
-char sigChar(JT t) { return "?vbigfmFI01234"[(int)t]; }
+char sigChar(JT t) { return isTen(t) ? (char)('\x80' + ((int)t - (int)JT::Ten0)) : "?vbigfmFI01234"[(int)t]; }
 
+// tensor<T, d1, ..., dn>: od 1 do 4 wymiarów; ich rozmiary sprawdza interpreter przy przekazaniu argumentu
+bool tensorType(TypeNode* t, JT& jt) {
+    static const std::map<std::string, int> el = {{"f32", 0}, {"f64", 1}, {"float", 1}, {"i32", 2}, {"i64", 3}, {"int", 3}, {"u8", 4}, {"bool", 5}};
+    if (t->name != "tensor" || t->args.size() < 2 || t->args.size() > 5 || !t->args[0]->alts.empty() || t->args[0]->optional) return false;
+    auto it = el.find(t->args[0]->name);
+    if (it == el.end()) return false;
+    jt = (JT)((int)JT::Ten0 + it->second * 4 + (int)t->args.size() - 2);
+    return true;
+}
 bool typeFromNode(TypeNode* t, JT& jt, Rng& rg) {
     if (!t || !t->alts.empty() || t->optional) return false;
     const std::string& n = t->name;
+    if (n == "tensor") return tensorType(t, jt);
     if (n == "int" || n == "i64" || n == "isize") { jt = JT::I64; return true; }
     static const struct { const char* n; int64_t lo, hi; } ints[] = {
         {"i8", -128, 127}, {"i16", -32768, 32767}, {"i32", INT32_MIN, INT32_MAX}, {"u8", 0, 255}, {"u16", 0, 65535},
@@ -209,7 +245,7 @@ bool gpuType(TypeNode* t, JT& jt, Rng& rg) {
         jt = bufType(t->args[0]->name);
         return jt != JT::None;
     }
-    return typeFromNode(t, jt, rg) && isNum(jt);
+    return typeFromNode(t, jt, rg) && (isNum(jt) || isTen(jt));
 }
 
 std::string sanitize(const std::string& s) {
@@ -528,7 +564,9 @@ struct Gen {
             if (argn.size() != 3) nope(e, "gpu." + n + "(bufor, indeks, wartość)");
             Ex b = expr(argn[0]), i = conv(expr(argn[1]), JT::I64, e), v = expr(argn[2]);
             if (b.t == JT::None || v.t == JT::None) return Ex{"0", JT::None};
-            if (!isBuf(b.t) || b.t == JT::BufU8) nope(e, "gpu." + n + "() działa na buforach f32, f64, i32 i i64");
+            const bool ten = isTen(b.t) && tenRank(b.t) == 1 && tenElem(b.t) < 4;
+            if (ten) b.t = (JT)((int)JT::BufF32 + tenElem(b.t));
+            if (!isBuf(b.t) || b.t == JT::BufU8) nope(e, "gpu." + n + "() działa na buforach i jednowymiarowych tensorach f32, f64, i32 i i64");
             JT et = bufElem(b.t);
             std::string val = conv(v, et, e).c;
             if (b.t == JT::BufI32) val = "(int)ax_rng(" + val + ", " + ilit(INT32_MIN) + ", " + ilit(INT32_MAX) + ", \"i32\")";
@@ -649,6 +687,7 @@ struct Gen {
             Ex x = expr(argn[0]);
             if (x.t == JT::Mat) return Ex{"ax_len(" + x.c + ")", JT::I64};
             if (x.t == JT::ArrF || x.t == JT::ArrI || isBuf(x.t)) return Ex{x.c + ".n", JT::I64};
+            if (isTen(x.t)) return Ex{x.c + ".d[0]", JT::I64};
             if (x.t == JT::None) return Ex{"0", JT::None};
             nope(e, "len() liczby");
         }
@@ -674,6 +713,13 @@ struct Gen {
 
     Rng elemRg;                              // zakres elementu bufora z ostatniego index() (zapis do i32 / u8)
     Ex index(Node* e, bool asTarget = false) {
+        if (!asTarget && e->a->k == NK::Attr && nameOf(e->a->name) == "shape" && e->list.size() == 1 && e->list[0]->k == NK::Int) {     // A.shape[0]
+            Ex b = expr(e->a->a);
+            if (b.t == JT::None) return Ex{"0", JT::None};
+            const int64_t k = e->list[0]->ival;
+            if (!isTen(b.t) || k < 0 || k >= tenRank(b.t)) nope(e, "shape[" + std::to_string(k) + "]");
+            return Ex{b.c + ".d[" + std::to_string(k) + "]", JT::I64};
+        }
         Ex base = expr(e->a);
         for (Node* k : e->list) if (k->k == NK::Slice) nope(e, "wycinki w @jit");
         if (base.t == JT::None) { for (Node* k : e->list) expr(k); return Ex{"0", JT::None}; }
@@ -699,6 +745,19 @@ struct Gen {
             if (base.t == JT::BufI32) { elemRg.on = true; elemRg.lo = INT32_MIN; elemRg.hi = INT32_MAX; elemRg.name = "i32"; }
             if (base.t == JT::BufU8) { elemRg.on = true; elemRg.lo = 0; elemRg.hi = 255; elemRg.name = "u8"; }
             return Ex{el == JT::I64 && !asTarget ? "(int64_t)" + c : c, el};
+        }
+        if (isTen(base.t)) {
+            const int r = tenRank(base.t), te = tenElem(base.t);
+            if ((int)e->list.size() != r) nope(e, "tensor ma " + std::to_string(r) + " wym. — w kodzie natywnym podaj wszystkie indeksy");
+            std::string c = "ax_at(" + base.c;
+            for (Node* k : e->list) c += ", " + conv(expr(k), JT::I64, e).c;
+            c += ")";
+            elemRg = Rng();
+            if (te == 2) { elemRg.on = true; elemRg.lo = INT32_MIN; elemRg.hi = INT32_MAX; elemRg.name = "i32"; }
+            if (te == 4) { elemRg.on = true; elemRg.lo = 0; elemRg.hi = 255; elemRg.name = "u8"; }
+            const JT el = tenElemType(base.t, tu.gpu);
+            const bool cast = !asTarget && (el == JT::I64 || (te == 0 && !tu.gpu));
+            return Ex{cast ? "(" + std::string(ctype(el)) + ")" + c : c, el};
         }
         nope(e, "indeksowanie liczby");
     }
@@ -782,6 +841,12 @@ struct Gen {
                     if (an == "size") return Ex{"(" + b.c + ".r * " + b.c + ".c)", JT::I64};
                 }
                 if (b.t == JT::None) return Ex{"0", JT::None};
+                if (isTen(b.t) && an == "len") return Ex{b.c + ".d[0]", JT::I64};
+                if (isTen(b.t) && an == "size") {
+                    std::string c = "(" + b.c + ".d[0]";
+                    for (int k = 1; k < tenRank(b.t); k++) c += " * " + b.c + ".d[" + std::to_string(k) + "]";
+                    return Ex{c + ")", JT::I64};
+                }
                 nope(e, "atrybut '" + an + "'");
             }
             default: break;
@@ -832,7 +897,7 @@ struct Gen {
     }
     void braced(Node* b) { ind++; block(b); ind--; }
 
-    struct LoopRange { bool isFloat = false, isArr = false; std::string lo, st, n, hi, arr; JT elem = JT::I64; };
+    struct LoopRange { bool isFloat = false, isArr = false; std::string lo, st, n, hi, arr, stride; JT elem = JT::I64; };
     LoopRange rangeOf(Node* it, Node* at) {
         LoopRange r;
         if (it->k == NK::Range) {
@@ -872,11 +937,17 @@ struct Gen {
             r.isArr = true; r.arr = a; r.n = a + ".n"; r.elem = isBuf(x.t) ? bufElem(x.t) : x.t == JT::ArrF ? JT::F64 : JT::I64;
             return r;
         }
+        if (isTen(x.t) && tenRank(x.t) == 1) {
+            std::string a = fresh("arr");
+            line(std::string("const ") + ctype(x.t) + " " + a + " = " + x.c + ";");
+            r.isArr = true; r.arr = a; r.n = a + ".d[0]"; r.elem = tenElemType(x.t, tu.gpu); r.stride = " * " + a + ".s[0]";
+            return r;
+        }
         if (x.t == JT::None) { r.n = "0"; r.lo = "0"; r.st = "1"; r.elem = JT::None; return r; }
         nope(at, "pętla for po tym typie (w @jit: zakresy 'a to b', range(...) i listy liczb)");
     }
     std::string loopValue(const LoopRange& r, const std::string& k) {
-        if (r.isArr) return r.arr + ".p[" + k + "]";
+        if (r.isArr) return r.arr + ".p[" + k + r.stride + "]";
         if (r.isFloat) return "ax_frange_x(" + r.lo + ", " + r.hi + ", " + r.st + ", " + k + ", " + r.n + ")";
         return "(" + r.lo + " + " + k + " * " + r.st + ")";
     }
@@ -1044,7 +1115,7 @@ struct Gen {
                 Ex init;
                 bool has = s->a != nullptr;
                 if (has) init = conv(expr(s->a), t, s);
-                else if (t == JT::Mat || isBuf(t)) nope(s, "deklaracja macierzy bez wartości");
+                else if (t == JT::Mat || isBuf(t) || isTen(t)) nope(s, "deklaracja macierzy bez wartości");
                 LVar* v = declare(s, s->name);
                 v->t = t; v->rg = rg; v->fixed = true;
                 line(std::string(ctype(t)) + " " + v->c + " = " + (has ? withRange(init.c, t, rg) : std::string(isFlt(t) ? "0.0" : t == JT::Bool ? "false" : "0")) + ";");
@@ -1173,7 +1244,7 @@ void generate(TU& tu) {
 
 // ======================================================================= kernele @cuda
 // Bez nagłówków: źródło kompiluje NVRTC. Funkcje arytmetyczne pochodzą z kPrelude1 (te same reguły co @jit).
-// ax_throw zapisuje pierwszy błąd w zmiennej ax_errv i kończy wątek (instrukcja PTX `exit` zwalnia też bariery);
+// ax_throw zapisuje pierwszy błąd kernela prosto do pamięci komputera i kończy wątek (instrukcja PTX `exit` zwalnia też bariery);
 // po zakończeniu kernela cuda.cpp zamienia go na wyjątek.
 const char* kCudaPrelude = R"AXP(
 #define int64_t long long
@@ -1184,18 +1255,23 @@ const char* kCudaPrelude = R"AXP(
 struct AxCtx {};
 union AxVal { int64_t i; double f; };
 template <class T> struct AxBuf { T* p; int64_t n; };
+template <class T, int R> struct AxTen { T* p; int64_t d[R], s[R]; };
 struct AxErrDev { int kind; int pad; int64_t a, b, tid[3]; char msg[208]; };
-extern "C" { __device__ AxErrDev ax_errv; }
+// token: adres zapisu błędu w pamięci komputera (48 bitów) i numer; ax_errc: token ostatniego zgłoszonego błędu
+__device__ uint64_t ax_errv, ax_errc;
+#define AX_ENTER if (ax_errv != ax_tok) ax_errv = ax_tok
 [[noreturn]] static __device__ __noinline__ void ax_throw(int kind, const char* m, int64_t a = 0, int64_t b = 0, const char* tail = "") {
-    if (atomicCAS(&ax_errv.kind, 0, kind) == 0) {
+    const uint64_t tok = ax_errv, old = *(volatile uint64_t*)&ax_errc;
+    if (old != tok && atomicCAS(&ax_errc, old, tok) == old) {
+        AxErrDev& e = *(AxErrDev*)(tok & 0xFFFFFFFFFFFFULL);
         int k = 0;
-        for (; k < 207 && m[k]; k++) ax_errv.msg[k] = m[k];
-        for (int j = 0; k < 207 && tail[j]; k++, j++) ax_errv.msg[k] = tail[j];
-        ax_errv.msg[k] = 0;
-        ax_errv.a = a; ax_errv.b = b;
-        ax_errv.tid[0] = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-        ax_errv.tid[1] = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
-        ax_errv.tid[2] = (int64_t)blockIdx.z * blockDim.z + threadIdx.z;
+        for (; k < 207 && m[k]; k++) e.msg[k] = m[k];
+        for (int j = 0; k < 207 && tail[j]; k++, j++) e.msg[k] = tail[j];
+        e.msg[k] = 0;
+        e.a = a; e.b = b; e.kind = kind;
+        e.tid[0] = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+        e.tid[1] = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+        e.tid[2] = (int64_t)blockIdx.z * blockDim.z + threadIdx.z;
     }
     asm volatile("exit;");
     __builtin_unreachable();
@@ -1226,6 +1302,16 @@ template <class T> static __forceinline__ __device__ T& ax_el(const AxBuf<T>& a,
 #else
 template <class T> static __forceinline__ __device__ T& ax_el(const AxBuf<T>& a, int64_t i) { return a.p[i < 0 ? i + a.n : i]; }
 #endif
+#ifndef AX_NOCHECK
+static __forceinline__ __device__ int64_t ax_dim(int64_t d, int64_t s, int64_t i) { const int64_t k = i < 0 ? i + d : i; if ((uint64_t)k >= (uint64_t)d) ax_throw(2, "indeks tensora %lld poza zakresem (rozmiar wymiaru: %lld)", i, d); return k * s; }
+#else
+static __forceinline__ __device__ int64_t ax_dim(int64_t d, int64_t s, int64_t i) { return (i < 0 ? i + d : i) * s; }
+#endif
+template <class T> static __forceinline__ __device__ T& ax_at(const AxTen<T, 1>& a, int64_t i) { return a.p[ax_dim(a.d[0], a.s[0], i)]; }
+template <class T> static __forceinline__ __device__ T& ax_at(const AxTen<T, 2>& a, int64_t i, int64_t j) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j)]; }
+template <class T> static __forceinline__ __device__ T& ax_at(const AxTen<T, 3>& a, int64_t i, int64_t j, int64_t k) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j) + ax_dim(a.d[2], a.s[2], k)]; }
+template <class T> static __forceinline__ __device__ T& ax_at(const AxTen<T, 4>& a, int64_t i, int64_t j, int64_t k, int64_t l) { return a.p[ax_dim(a.d[0], a.s[0], i) + ax_dim(a.d[1], a.s[1], j) + ax_dim(a.d[2], a.s[2], k) + ax_dim(a.d[3], a.s[3], l)]; }
+template <class T> static __forceinline__ __device__ T& ax_el(const AxTen<T, 1>& a, int64_t i) { return ax_at(a, i); }
 static __forceinline__ __device__ int64_t ax_rng(int64_t v, int64_t lo, int64_t hi, const char* tn) { if (v < lo || v > hi) ax_throw(4, "wartość %lld poza zakresem typu ", v, 0, tn); return v; }
 static __forceinline__ __device__ int ax_atomic_add(int* p, int v) { return atomicAdd(p, v); }
 static __forceinline__ __device__ int64_t ax_atomic_add(int64_t* p, int64_t v) { return (int64_t)atomicAdd((uint64_t*)p, (uint64_t)v); }
@@ -1259,6 +1345,7 @@ static __device__ double ax_atomic_max(double* p, double v) { return ax_atomic_s
 )AXP";
 
 GT gtOf(JT t) {
+    if (isTen(t)) return (GT)((int)GT::Ten0 + (int)t - (int)JT::Ten0);
     switch (t) {
         case JT::Bool: return GT::Bool;
         case JT::I64: return GT::I64;
@@ -1283,6 +1370,15 @@ void noRecursion(Fn* f, std::set<Fn*>& path, std::set<Fn*>& done) {
 }
 }   // namespace
 
+std::string cudaPrelude() {
+    std::string pre = kPrelude1;
+    pre = pre.substr(pre.find("static inline double ax_div("));
+    const size_t rng = pre.find("static inline int64_t ax_rng(");
+    if (rng != std::string::npos) pre.erase(rng, pre.find('\n', rng) + 1 - rng);      // zgłasza błąd inaczej (kCudaPrelude2)
+    replaceAll(pre, "static inline", "static __forceinline__ __device__");
+    return kCudaPrelude + pre + kCudaPrelude2;
+}
+
 bool cudaTranslate(Interp& I, FunctionObj* f, bool check, CudaUnit& out, std::string& why) {
     FuncDecl* d = f->decl;
     try {
@@ -1293,8 +1389,8 @@ bool cudaTranslate(Interp& I, FunctionObj* f, bool check, CudaUnit& out, std::st
         for (auto& p : d->params) {
             JT t = JT::None;
             Rng rg;
-            if (!p.type) nope(d->body, "parametr '" + nameOf(p.name) + "' nie ma typu (liczby, bool, buffer<T>)");
-            if (!gpuType(p.type, t, rg)) nope(d->body, "typ parametru '" + nameOf(p.name) + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>)");
+            if (!p.type) nope(d->body, "parametr '" + nameOf(p.name) + "' nie ma typu (liczby, bool, buffer<T>, tensor<T, ?>)");
+            if (!gpuType(p.type, t, rg)) nope(d->body, "typ parametru '" + nameOf(p.name) + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>, tensor<T, wymiary>)");
             types.push_back(t);
         }
         Fn* root = tu.instance(d, f->closure, types, d->body);
@@ -1302,20 +1398,15 @@ bool cudaTranslate(Interp& I, FunctionObj* f, bool check, CudaUnit& out, std::st
         if (root->ret != JT::Void) nope(d->body, "kernel nie może zwracać wartości — wynik zapisz do bufora (mut)");
         std::set<Fn*> path, done;
         noRecursion(root, path, done);
-        std::string pre = kPrelude1;
-        pre = pre.substr(pre.find("static inline double ax_div("));
-        const size_t rng = pre.find("static inline int64_t ax_rng(");
-        if (rng != std::string::npos) pre.erase(rng, pre.find('\n', rng) + 1 - rng);      // zgłasza błąd inaczej (kCudaPrelude2)
-        replaceAll(pre, "static inline", "static __forceinline__ __device__");
         std::string s = "// Axiom @cuda: " + d->name + "\n";
         if (!check) s += "#define AX_NOCHECK\n";
-        s += kCudaPrelude + pre + kCudaPrelude2;
+        s += cudaPrelude();
         for (auto& g : tu.fns) s += signature(*g, true) + ";\n";
         for (auto& g : tu.fns) s += signature(*g, true) + " {\n" + g->body + "}\n";
         s += "struct AxG { AxVal v[" + std::to_string(std::max<size_t>(1, tu.globals.size())) + "]; };\n";
-        s += "extern \"C\" __global__ void axk(AxG g";
+        s += "extern \"C\" __global__ void axk(uint64_t ax_tok, AxG g";
         for (size_t i = 0; i < root->pt.size(); i++) s += std::string(", ") + ctype(root->pt[i]) + " a" + std::to_string(i);
-        s += ") {\n    " + root->cname + "(nullptr, g.v";
+        s += ") {\n    AX_ENTER;\n    " + root->cname + "(nullptr, g.v";
         for (size_t i = 0; i < root->pt.size(); i++) s += ", a" + std::to_string(i);
         s += ");\n}\n";
         replaceAll(s, "@jit", "@cuda");
@@ -1615,6 +1706,12 @@ JT runtimeType(const Value& v) {
     if (v.isInt()) return JT::I64;
     if (v.isFloat()) return JT::F64;
     if (isKind(v, Kind::Matrix)) return JT::Mat;
+    if (isTensor(v)) {
+        int dt = 0;
+        int64_t off = 0, d[4], st[4];
+        const int r = tensorHost(v) ? tensorView(v, dt, off, d, st) : 0;
+        return r >= 1 && r <= 4 ? (JT)((int)JT::Ten0 + dt * 4 + r - 1) : JT::None;
+    }
     if (isKind(v, Kind::List)) {
         bool allInt = true;
         for (auto& x : as<ListObj>(v)->items) {
@@ -1663,7 +1760,10 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
                     case JT::F64: s += "a[" + std::to_string(i) + "].f"; break;
                     case JT::Mat: s += "a[" + std::to_string(i) + "].m"; break;
                     case JT::ArrF: s += "a[" + std::to_string(i) + "].af"; break;
-                    default: s += "a[" + std::to_string(i) + "].ai"; break;
+                    default:
+                        if (isTen(root->pt[i])) s += std::string("ax_ten<") + ctype(root->pt[i]) + ">(a[" + std::to_string(i) + "].t)";
+                        else s += "a[" + std::to_string(i) + "].ai";
+                        break;
                 }
             }
             return s;
@@ -1675,7 +1775,8 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
             case JT::Bool: src += "r->i = (int64_t)" + callc + ";"; break;
             case JT::I64: src += "r->i = " + callc + ";"; break;
             case JT::F64: src += "r->f = " + callc + ";"; break;
-            default: src += "r->m = " + callc + ";"; break;
+            case JT::Mat: src += "r->m = " + callc + ";"; break;
+            default: throw NotCompilable{"funkcja natywna nie może zwracać listy ani tensora", 0};
         }
         src += "\n    return 0;\n    AX_CATCH\n}\n";
         if (anyMapped) {
@@ -1704,6 +1805,15 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
 }
 
 bool marshal(const Value& v, JT t, AxValH& out, std::vector<std::vector<double>>& fbuf, std::vector<std::vector<int64_t>>& ibuf) {
+    if (isTen(t)) {
+        if (!isTensor(v) || !(out.t.p = tensorHost(v))) return false;
+        int dt = 0;
+        int64_t off = 0, d[4], st[4];
+        const int r = tensorView(v, dt, off, d, st);
+        if (dt != tenElem(t) || r != tenRank(t)) return false;
+        for (int k = 0; k < r; k++) { out.t.ds[k] = d[k]; out.t.ds[r + k] = st[k]; }
+        return true;
+    }
     switch (t) {
         case JT::Bool: if (!v.isBool()) return false; out.i = v.b ? 1 : 0; return true;
         case JT::I64: if (v.isInt()) out.i = v.i; else if (v.isBool()) out.i = v.b; else return false; return true;
@@ -1744,12 +1854,15 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
     std::vector<bool> mapped(args.size(), false);
     std::string key;
     bool anyMapped = false;
+    Value like;                                // tensor, na którym działa funkcja elementowa: wynik ma jego kształt
+    auto shaped = [&](const Value& m) { return like.isNone() ? m : tensorLike(I, m, like, d->ret ? d->ret->name : "f64"); };
     for (size_t i = 0; i < args.size(); i++) {
         const Param& p = d->params[i];
         if (p.kind != ParamKind::Normal || p.kwOnly) return interpret();
         JT t = JT::None;
         Rng rg;
         if (p.type && typeFromNode(p.type, t, rg)) {
+            if (e->elementwise && isNum(t) && isTensor(args[i])) { like = args[i]; args[i] = tensorFlat(I, args[i]); }
             if (e->elementwise && isNum(t) && (isKind(args[i], Kind::Matrix) || isKind(args[i], Kind::List))) {
                 if (isKind(args[i], Kind::List)) { Args la; la.pos.push_back(args[i]); args[i] = I.call(I.builtins->find(intern("mat"))->v, la); }
                 mapped[i] = anyMapped = true;
@@ -1787,9 +1900,9 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
             for (size_t i = 0; i < args.size(); i++) ea.pos.push_back(mapped[i] ? Value::flt(as<MatrixObj>(args[i])->d[k]) : args[i]);
             Value r = I.callFunction(e->f, ea, nullptr);
             if (!r.isNum()) I.raise("TypeError", "funkcja elementowa '" + d->name + "' musi zwracać liczbę");
-            as<MatrixObj>(out)->d[k] = r.num();
+            as<MatrixObj>(out)->d[k] = r.isBool() ? r.b : r.num();
         }
-        return out;
+        return shaped(out);
     }
     CallState st{&I, {}};
     AxCtxH ctx{};
@@ -1838,7 +1951,7 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
     if (rc) I.raise(errorClass(rc), ctx.msg);
     if (anyMapped) {
         if (c.ret == JT::Bool) as<MatrixObj>(mapOut)->isBool = true;
-        return mapOut;
+        return shaped(mapOut);
     }
     switch (c.ret) {
         case JT::Bool: return Value::boolean(rv.i != 0);

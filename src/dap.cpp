@@ -478,7 +478,7 @@ struct Debugger {
                 } catch (SyntaxError&) {
                     if (a["context"].str() != "repl") throw;
                     Node* prog = parseSource(expr, "<debug>", true);   // instrukcje w konsoli debugowania
-                    I->execStatements(prog, env);
+                    I->hard(I->execStatements(prog, env));
                 }
                 g_debugHook = savedHook;
                 Json body = variable("", v);

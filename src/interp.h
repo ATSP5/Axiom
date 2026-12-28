@@ -24,7 +24,7 @@ inline EnvRef newEnv(const EnvRef& parent, bool boundary = false) {
 
 // ---------------------------------------------------------------- wyjątki i sygnały
 struct AxThrow { Value exc; };
-enum class Sig : uint8_t { None, Break, Continue, Return };
+enum class Sig : uint8_t { None, Break, Continue, Return, Raise };   // Raise: wyjątek czeka w Interp::pending
 struct ControlSignal { Sig sig; };
 struct ExitRequest { int code; };
 
@@ -36,17 +36,35 @@ struct Frame {
     EnvRef env = nullptr;   // debugger: zasięg ostatnio wykonywanej instrukcji w tej ramce
 };
 
-// Generator (funkcja z yield): ciało działa leniwie na własnym włóknie; w czasie zawieszenia
-// jego ramki, bloki defer i obsługiwane wyjątki są przechowywane tutaj.
+struct GenIter { Value src; int64_t i = 0; bool next = false; };   // przejście po wartości; next: src ma __next__
+struct GenStep {
+    Node* node;                 // blok, while, for albo yield from
+    EnvRef env;
+    size_t i = 0;               // blok: następna instrukcja
+    GenIter it;
+    EnvRef body = nullptr;      // zasięg obiegu pętli
+};
+
+// Generator (funkcja z yield): ciało działa leniwie. Zwykle wykonuje je genRun (gen.cpp) na stosie `steps`;
+// gdy `co` jest ustawione, działa na własnym włóknie, a w czasie zawieszenia jego ramki, bloki defer
+// i obsługiwane wyjątki są przechowywane tutaj.
 struct GeneratorObj : Object {
     std::shared_ptr<Coroutine> co;
+    std::vector<GenStep> steps;
+    Ptr<FunctionObj> fn;
+    Value self;
+    EnvRef env;
+    Node* resume = nullptr;     // `x = yield v` czekające na wartość z send()
+    int startLine = 0;
+    const std::string* startFile = nullptr;
     std::string name;
     Value current, sent;
+    Value error;            // wyjątek, którym zakończyło się ciało (Err = brak)
     bool finished = false, running = false;
     std::vector<Frame> frames;
     std::vector<std::vector<std::pair<Node*, EnvRef>>*> defers;
     std::vector<Value> handling;
-    GeneratorObj() : Object(Kind::Generator) {}
+    GeneratorObj() : Object(Kind::Generator), error(Value::err()) {}
 };
 
 // Debugger (dap.cpp): wywoływany przed każdą instrukcją, gdy aktywny.
@@ -76,7 +94,29 @@ struct Interp {
     Value retVal;
     std::vector<Value> handling;
     std::vector<GeneratorObj*> genStack;   // aktywne (wykonujące się) generatory
-    bool genNext(GeneratorObj* g, const Value& sent, Value& out);
+    bool genNext(GeneratorObj* g, const Value& sent, Value& out) {
+        int r = genNextE(g, sent, out);
+        if (r < 0) throwPending();
+        return r > 0;
+    }
+    int genNextE(GeneratorObj* g, const Value& sent, Value& out);   // 1 = wartość, 0 = koniec, -1 = wyjątek w pending
+    void genStart(GeneratorObj* g, const Ptr<FunctionObj>& f, const EnvRef& env, const Value& self);
+    int genStep(GeneratorObj* g, const Value& sent, Value& out);
+    int genRun(GeneratorObj* g, const Value& sent, Value& out);
+    void iterOpen(GenIter& s, Value v);
+    int iterStep(GenIter& s, Value& out);                           // jak genNextE
+    bool iterNext(const Value& iterator, Value& out);               // __next__; false = StopIteration
+
+    // Wyjątki programu mają dwie drogi. Kod C++ używa raise() (wyjątek AxThrow). Funkcje z końcówką E oraz exec*
+    // oddają błąd jako wartość: zapisują go w `pending` i zwracają Value::err() / Sig::Raise, co jest wielokrotnie
+    // szybsze. Odpowiedniki bez E (eval, call...) zamieniają taki wynik na AxThrow, więc nigdy nie zwracają Err.
+    Value pending;
+    [[noreturn]] void throwPending();
+    Value fail(const char* clsName, const std::string& msg);   // jak raise, ale oddaje błąd jako wartość
+    Value failWith(Value exc) { pending = std::move(exc); return Value::err(); }
+    Value failValue(Value exc);                                // jak raiseValue
+    Value hard(Value v) { if (v.isErr()) throwPending(); return v; }
+    Sig hard(Sig s) { if (s == Sig::Raise) throwPending(); return s; }
     // class X(list) / X(dict) / X(str)...: wartość typu wbudowanego przechowywana w obiekcie
     Value* backing(const Value& v) {
         if (!isKind(v, Kind::Instance)) return nullptr;
@@ -137,10 +177,12 @@ struct Interp {
     Sig execAssign(Node* s, const EnvRef& env);
     Sig execAugAssign(Node* s, const EnvRef& env);
     void replEcho(const Value& v);
+    void runDefers(const std::vector<std::pair<Node*, EnvRef>>& defers);
     Sig execBlock(Node* blk, const EnvRef& env, bool newScope);
     Sig execStatements(Node* blk, const EnvRef& env);
-    Value blockValue(Node* blk, const EnvRef& env);
-    Value eval(Node* e, const EnvRef& env);
+    Value blockValueE(Node* blk, const EnvRef& env);
+    Value eval(Node* e, const EnvRef& env) { return hard(evalE(e, env)); }
+    Value evalE(Node* e, const EnvRef& env);
     Value evalSlow(Node* e, const EnvRef& env);
     Value evalBinary(Node* e, const EnvRef& env);
     Value evalCompare(Node* e, const EnvRef& env);
@@ -151,7 +193,7 @@ struct Interp {
     Sig execWith(Node* s, size_t idx, const EnvRef& env);
     Sig execFor(Node* s, const EnvRef& env);
     Sig execWhile(Node* s, const EnvRef& env);
-    Value execMatch(Node* s, const EnvRef& env, bool asExpr, Sig* sigOut);
+    Value execMatchE(Node* s, const EnvRef& env, bool asExpr, Sig* sigOut);
     void execClassDef(Node* s, const EnvRef& env);
     void execImport(Node* s, const EnvRef& env);
     void execImportFrom(Node* s, const EnvRef& env);
@@ -165,12 +207,14 @@ struct Interp {
     void unpack(Node* target, const Value& v, const EnvRef& env, bool defineLocal);
 
     // wywołania
-    Value call(const Value& f, Args& a);
+    Value call(const Value& f, Args& a) { return hard(callE(f, a)); }
+    Value callE(const Value& f, Args& a);
     Value call0(const Value& f) { Args a; return call(f, a); }
     Value call1(const Value& f, Value x);
     Value call2(const Value& f, Value x, Value y) { Args a; a.pos.push_back(std::move(x)); a.pos.push_back(std::move(y)); return call(f, a); }
-    Value callFunction(FunctionObj* f, Args& a, const Value* self);
-    Value runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV);
+    Value callFunction(FunctionObj* f, Args& a, const Value* self) { return hard(callFunctionE(f, a, self)); }
+    Value callFunctionE(FunctionObj* f, Args& a, const Value* self);
+    Value runFunctionBodyE(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV);
     // przeciążanie (8.1)
     std::string signatureKey(FuncDecl* d, const EnvRef& env);
     Value defineFunction(FuncDecl* fd, const EnvRef& env, Value f);
@@ -178,12 +222,13 @@ struct Interp {
     int overloadScore(FunctionObj* f, const std::vector<Value>& pos, Args& a);
     int argScore(const Value& v, TypeNode* t, const EnvRef& env);
     Value classMember(ClassObj* c, const Value& m);
-    Value callMethod(const Value& obj, int name, Args& a);
-    Value instantiate(ClassObj* c, const Ref& cref, Args& a);
+    Value callMethod(const Value& obj, int name, Args& a) { return hard(callMethodE(obj, name, a)); }
+    Value callMethodE(const Value& obj, int name, Args& a);
+    Value instantiateE(ClassObj* c, const Ref& cref, Args& a);
     Value evalCall(Node* e, const EnvRef& env);
-    Value evalCallSlow(Node* e, const EnvRef& env);
+    Value evalCallSlow(Node* e, const EnvRef& env);      // evalBinary, evalCall... oddają błąd jak evalE
     // funkcja prosta (fast.h): argumenty trafiają od razu do zasięgu wywołania
-    Value callSimple(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName = -1);
+    Value callSimpleE(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName = -1);
     // Zależności (needs) sprawdza przed uruchomieniem check.cpp. Tu tylko to, czego nie widać statycznie:
     // metody obiektów o nieznanym typie i funkcje pobrane z modułu inną drogą niż `moduł.nazwa`.
     size_t needsFloor = 0;             // ramki poniżej należą do kodu, który importuje moduł
@@ -192,15 +237,20 @@ struct Interp {
     [[noreturn]] void needsError(uint8_t needs, const std::string& what);
     // szuka źródła modułu Axiom (lib/, AXIOM_PATH, pakiety, katalog pliku); false = nie znaleziono
     bool findModule(const std::string& dotted, int level, const std::string* fromFile, std::string& path, std::string& src);
-    Value finishSimple(FunctionObj* f, const EnvRef& ne, size_t off);
-    void buildArgs(Node* call, const EnvRef& env, Args& a);
+    Value finishSimpleE(FunctionObj* f, const EnvRef& ne, size_t off);
+    bool buildArgsE(Node* call, const EnvRef& env, Args& a);   // false = wyjątek w pending
     bool isCallable(const Value& v);
 
     // atrybuty i indeksy
-    Value getAttr(const Value& obj, int name);
-    bool tryGetAttr(const Value& obj, int name, Value& out);
+    Value getAttr(const Value& obj, int name) { return hard(getAttrE(obj, name)); }
+    Value getAttrE(const Value& obj, int name);
+    Value propertyGetE(const Value& prop, const Value& self);
+    Value callAccessorE(FunctionObj* f, const Value& self, const Value* arg);   // get / set właściwości
+    bool tryGetAttr(const Value& obj, int name, Value& out) { bool r = tryGetAttrE(obj, name, out); if (out.isErr()) throwPending(); return r; }
+    bool tryGetAttrE(const Value& obj, int name, Value& out);   // wyjątek: true i out = Err
     void setAttr(const Value& obj, int name, const Value& v);
-    Value getItem(const Value& obj, const Value& key);
+    Value getItem(const Value& obj, const Value& key) { return hard(getItemE(obj, key)); }
+    Value getItemE(const Value& obj, const Value& key);
     Value getSlice(const Value& obj, const Value& lo, const Value& hi, const Value& step);
     void setItem(const Value& obj, const Value& key, const Value& v);
     void delItem(const Value& obj, const Value& key);
@@ -208,7 +258,8 @@ struct Interp {
     bool hasMethod(const Value& v, int name);
 
     // operatory
-    Value binop(int op, const Value& a, const Value& b, bool inplace = false);
+    Value binop(int op, const Value& a, const Value& b, bool inplace = false) { return hard(binopE(op, a, b, inplace)); }
+    Value binopE(int op, const Value& a, const Value& b, bool inplace = false);
     Value unop(int op, const Value& a);
     bool truthy(const Value& v);
     bool equals(const Value& a, const Value& b);
@@ -268,7 +319,7 @@ struct Interp {
     [[noreturn]] void raise(const char* clsName, const std::string& msg);
     [[noreturn]] void raiseValue(Value exc);
     Value makeException(ClassObj* c, const std::string& msg);
-    void addTrace(Value& exc, const std::string& line);
+    void addTrace(const Value& exc, const std::string* file, int line, const FuncDecl* fn = nullptr);
     std::string location() const;
     std::string formatException(const Value& exc);
 
@@ -328,6 +379,14 @@ Value mkMatrix(int64_t r, int64_t c, double fill);
 std::string matrixRepr(Interp& I, const Value& v);
 Value matrixLiteral(Interp& I, const std::vector<std::vector<Value>>& rows);
 bool matrixTruthy(const Value& v);
+// tensor.cpp
+bool isTensor(const Value& v);
+Value tensorBinop(Interp& I, int op, const Value& a, const Value& b);
+Value tensorUnop(Interp& I, int op, const Value& a);
+bool tensorCheck(Interp& I, const Value& v, TypeNode* t, const EnvRef& env, Value* conv);
+Value tensorZero(Interp& I, TypeNode* t);
+Value tensorFlat(Interp& I, const Value& v);                                                     // tensor (CPU) -> Matrix 1 x n
+Value tensorLike(Interp& I, const Value& m, const Value& like, const std::string& dtype);        // Matrix -> tensor o kształcie like
 bool matrixBinop(Interp& I, int op, const Value& a, const Value& b, Value& out);
 Value matrixUnop(Interp& I, int op, const Value& a);
 Value matrixMap(Interp& I, const Value& v, double (*f)(double));

@@ -67,6 +67,7 @@ struct Node {
     uint8_t mark = 0;
     uint8_t cacheKind = 0;     // rodzaj obiektu, dla którego zapamiętano cfn
     uint8_t scope = 0;         // blok: czy potrzebuje własnego zasięgu (fast.h: ScopeMode)
+    uint8_t yields = 0;        // zawiera yield: 1 nie, 2 tak (gen.cpp)
     int hint = -1;             // pozycja zmiennej w zasięgu
     const void* cval = nullptr;             // gotowa wartość stałej (const Value*)
     void (*cfn)() = nullptr;                // metoda typu wbudowanego
@@ -94,6 +95,8 @@ struct FuncDecl {
     Node* body = nullptr;          // Block albo wyrażenie (exprBody)
     bool exprBody = false;
     bool isAsync = false;
+    uint8_t genSteps = 0;          // generator bez włókna: 1 tak, 2 nie (gen.cpp)
+    bool genPlain = false;         // ... z samymi zwykłymi parametrami, bez parametrów typu
     bool hasYield = false;
     bool noBody = false;           // deklaracja (interface / extern)
     bool isExtern = false;

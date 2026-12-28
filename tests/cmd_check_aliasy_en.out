@@ -1,0 +1,23 @@
+narzedzia/wlasnosc_aliasy.ax:18:28: ownership error: method 'append' changes the contents of parameter 'xs' (through 'y'), which function 'zle1' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:19:30: ownership error: method 'append' changes parameter 'xs' (through 'b[0]'), which function 'zle2' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:20:33: ownership error: method 'append' changes the contents of parameter 'cfg' (through 'l'), which function 'zle3' only borrows for reading — declare: mut cfg
+narzedzia/wlasnosc_aliasy.ax:21:36: ownership error: method 'append' changes the contents of parameter 'xs' (through 'ys[0]'), which function 'zle4' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:22:35: ownership error: method 'append' changes parameter 'xs' (through 'a'), which function 'zle5' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:23:37: ownership error: method 'append' changes parameter 'xs' (through 'd[...]'), which function 'zle6' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:24:31: ownership error: field assignment changes the contents of parameter 'xs' (through 'x'), which function 'zle7' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:25:37: ownership error: method 'append' changes parameter 'xs' (through 'p.dane'), which function 'zle8' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:26:49: ownership error: method 'append' changes parameter 'xs' (through 'b[0]'), which function 'zle9' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:27:48: ownership error: method 'append' changes the contents of parameter 'xs' (through 'x'), which function 'zle10' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:28:43: ownership error: method 'append' changes the contents of parameter 'd' (through 'v'), which function 'zle11' only borrows for reading — declare: mut d
+narzedzia/wlasnosc_aliasy.ax:29:49: ownership error: method 'append' changes the contents of parameter 'xs' (through 'ys[0]'), which function 'zle12' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:30:63: ownership error: field assignment changes parameter 'wezel' (through 'w'), which function 'zle13' only borrows for reading — declare: mut wezel
+narzedzia/wlasnosc_aliasy.ax:33:39: ownership error: call to 'dodaj' changes parameter 'xs' (through 'p'), which function 'zle14' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:34:57: ownership error: call to 'dodaj' changes parameter 'xs' (through 'p'), which function 'zle15' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:35:40: ownership error: method 'append' changes parameter 'xs' (through 'ys'), which function 'zle16' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:36:33: ownership error: call to 'dopisz_do_kazdej' changes parameter 'xs' (through '...'), which function 'zle17' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:37:46: ownership error: passing to 'mut xs' in 'dopisz' changes parameter 'xs', which function 'zle18' only borrows for reading — declare: mut xs
+narzedzia/wlasnosc_aliasy.ax:40:32: ownership error: cannot move 'ys': it is the borrowed parameter 'xs' — declare: move xs
+narzedzia/wlasnosc_aliasy.ax:41:41: ownership error: variable 'b' refers to the same object that was given away (move) in line 41
+narzedzia/wlasnosc_aliasy.ax:42:35: ownership error: '...' leads to object 'a', which the call to 'mieszaj' changes (mut a)
+narzedzia/wlasnosc_aliasy.ax:43:45: ownership error: changing 'b' inside a loop that iterates over the same object (line 43) — iterate over a copy: list(...)
+[exit 1]

@@ -27,7 +27,7 @@ narzedzia/wlasnosc.ax:41:36: błąd własności: zmienna 'x' została oddana (mo
 narzedzia/wlasnosc.ax:42:53: błąd własności: metoda 'append' zmienia parametr 'xs', który funkcja 'zle23' tylko pożycza do odczytu — zadeklaruj: mut xs
 narzedzia/wlasnosc.ax:43:40: błąd własności: zmiana 'a' w pętli, która po nim przechodzi (linia 43) — przejdź po kopii: list(a)
 narzedzia/wlasnosc.ax:44:35: błąd własności: zmienna 'a' została oddana (move) w linii 44 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
-narzedzia/wlasnosc.ax:45:2: błąd GPU: @cuda: parametr 'x' nie ma typu (liczby, bool, buffer<T>)
+narzedzia/wlasnosc.ax:45:2: błąd GPU: @cuda: parametr 'x' nie ma typu (liczby, bool, buffer<T>, tensor<T, ?>)
 narzedzia/wlasnosc.ax:46:2: błąd GPU: @device: dekorator działa tylko na funkcjach
 narzedzia/wlasnosc.ax:55:9: błąd własności: nie można oddać zmiennej 'g_mod': używa jej funkcja zagnieżdżona (linia 51)
 [exit 1]

@@ -1,0 +1,60 @@
+# Wejście testu cmd_check_aliasy: obiekty ukryte w polach i kolekcjach. zle* mają błąd, ok* nie.
+import copy;
+fun dopisz(mut xs, x) { xs.append(x); }
+fun dopisz_do_kazdej(mut listy, x) { for l in listy { l.append(x); } }
+fun zjedz(move xs) { xs.append(1); return len(xs); }
+fun lista_albo(xs) { return xs or []; }
+fun mieszaj(mut a, b) { a.extend(b[0]); }
+class Pudlo {
+    rzeczy: list; nazwa: str = ""; licznik: int = 0;
+    con(r) { rzeczy = r; }
+    met dodaj(x) { rzeczy.append(x); }
+    met(int) ile() { licznik += 1; return len(rzeczy); }
+    met zapamietaj(r) { this.rzeczy = r; }
+}
+class Punkt { dane: list; }
+
+# element, pole, wycinek, krotka, słownik
+fun zle1(xs) { y = xs[0]; y.append(1); }
+fun zle2(xs) { b = [xs]; b[0].append(1); }
+fun zle3(cfg) { l = cfg.lista; l.append(1); }
+fun zle4(xs) { ys = list(xs); ys[0].append(1); }
+fun zle5(xs) { (a, b) = (xs, 1); a.append(b); }
+fun zle6(xs) { d = {"k": xs}; d["k"].append(1); }
+fun zle7(xs) { for x in xs { x.pole = 1; } }
+fun zle8(xs) { p = Punkt(xs); p.dane.append(1); }
+fun zle9(xs) { b = []; c = b; c.append(xs); b[0].append(1); }
+fun zle10(xs) { for (i, x) in enumerate(xs) { x.append(i); } }
+fun zle11(d) { for (k, v) in d.items() { v.append(k); } }
+fun zle12(xs) { ys = [x for x in xs if x]; ys[0].append(1); }
+fun zle13(wezel) { w = wezel; while w.dalej { w = w.dalej; } w.wartosc = 1; }
+
+# przez inne funkcje i metody
+fun zle14(xs) { p = Pudlo(xs); p.dodaj(1); }
+fun zle15(xs) { p = Pudlo([]); p.zapamietaj(xs); p.dodaj(1); }
+fun zle16(xs) { ys = lista_albo(xs); ys.append(1); }
+fun zle17(xs) { dopisz_do_kazdej([xs], 1); }
+fun zle18(xs) { ys = [1]; f = () => dopisz(xs[0], 1); f(); }
+
+# move i mut
+fun zle19(xs) { ys = xs; zjedz(ys); }
+fun zle20() { a = [1]; b = a; zjedz(a); b.append(2); }
+fun zle21() { a = [1]; mieszaj(a, [a]); }
+fun zle22() { a = [1]; b = a; for x in a { b.append(x); } }
+
+fun ok1(xs) { b = [xs]; b.append(1); return b; }
+fun ok2(xs) { y = copy.deepcopy(xs[0]); y.append(1); return y; }
+fun ok3(xs) { ys = list(xs); ys.append(1); ys[0] = 5; return ys; }
+fun ok4(xs) { p = Pudlo(list(xs)); p.dodaj(1); return p; }
+fun ok5(xs) { p = Pudlo(xs); return p.ile(); }
+fun ok6(xs) { p = Pudlo(xs); p.rzeczy = []; p.dodaj(1); return p; }
+fun ok7(mut xs) { ys = xs; ys.append(1); b = [xs]; b[0].append(2); }
+fun ok8(xs) { grupy = {:}; for x in xs { grupy.setdefault(x, list()).append(x); } return grupy; }
+fun ok9(xs) { d = {:}; for x in xs { d[x] = [x]; d[x].append(1); } return d; }
+fun ok10(n) { prev = [0] * n; for i in range(n) { cur = [i]; for j in prev { cur.append(j); } prev = cur; } return prev; }
+fun ok11(n) { a = [1]; for i in range(n) { a = [i]; b = [a]; mieszaj(b, [a]); } }
+fun ok12() { a = [1]; b = a; zjedz(copy.deepcopy(a)); b.append(2); return b; }
+fun ok13(move xs) { ys = xs; ys.append(1); return zjedz(ys); }
+fun ok14(xs) { y = xs[0]; y += 1; s = xs[1]; s = s + 1; return y + s; }
+fun ok15(xs) { kopia = xs[:]; kopia.sort(); dopisz(kopia, 1); return kopia; }
+fun ok16(xs) { stos = [xs]; while stos { w = stos.pop(); for y in w { stos.append(y); } } }

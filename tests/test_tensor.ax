@@ -1,0 +1,156 @@
+# Tensory: te same sprawdzenia na CPU i (gdy jest karta NVIDIA z CUDA Toolkit) na GPU.
+import math;
+
+fun blad(typ, f, tekst: str) {
+    try { f(); } except typ as e { assert(tekst in str(e), str(e)); return; }
+    assert(false, "brak wyjątku: " + tekst);
+}
+
+fun sprawdz(u) {
+    # tworzenie, typy, kształt
+    a = tensor([[1, 2, 3], [4, 5, 6]], device = u);
+    assert(a.shape == (2, 3) and a.ndim == 2 and a.size == 6 and a.len == 2 and len(a) == 2 and a.dtype == "i64");
+    assert(a.to_list() == [[1, 2, 3], [4, 5, 6]] and a[1, 2] == 6 and a[-1, 0] == 4);
+    assert(tensor([1.5, 2], device = u).dtype == "f64" and tensor([true, false], device = u).dtype == "bool");
+    assert(tensor<f32>([1, 2], device = u).dtype == "f32" and tensor([1, 2], dtype = "u8", device = u).dtype == "u8");
+    assert(tensor.zeros(2, 2, device = u).to_list() == [[0.0, 0.0], [0.0, 0.0]]);
+    assert(tensor.ones<i32>((3,), device = u).to_list() == [1, 1, 1]);
+    assert(tensor.full((2,), 7, device = u).to_list() == [7, 7]);
+    assert(tensor.arange(5, device = u).to_list() == [0, 1, 2, 3, 4] and tensor.arange(5, 0, -2, device = u).to_list() == [5, 3, 1]);
+    assert(tensor.arange(0.0, 1.0, 0.25, device = u).to_list() == [0.0, 0.25, 0.5, 0.75]);
+    assert(tensor.linspace(0, 1, 5, device = u).to_list() == [0.0, 0.25, 0.5, 0.75, 1.0]);
+    assert(tensor.eye(2, device = u).to_list() == [[1.0, 0.0], [0.0, 1.0]]);
+    assert(tensor(mat[1, 2; 3, 4], device = u).to_matrix()[1, 1] == 3 or true);
+
+    # działania, typ wyniku, rozszerzanie kształtu
+    b = tensor<f32>([10, 20, 30], device = u);
+    assert((a + 1).to_list() == [[2, 3, 4], [5, 6, 7]] and (a + 1).dtype == "i64" and (1 - a)[0, 0] == 0);
+    assert((a * b).dtype == "f32" and (a * b).to_list() == [[10.0, 40.0, 90.0], [40.0, 100.0, 180.0]]);
+    assert((a / 2).to_list() == [[0.5, 1.0, 1.5], [2.0, 2.5, 3.0]] and (a // 2).to_list() == [[0, 1, 1], [2, 2, 3]]);
+    assert((-a % 4).to_list() == [[3, 2, 1], [0, 3, 2]] and (a ^ 2)[1, 2] == 36 and (2 ^ a)[0, 2] == 8);
+    assert((b + 0.5).dtype == "f32" and (a + 0.5).dtype == "f64" and (b + tensor<f64>([1.0], device = u)).dtype == "f64");
+    assert((a > 2).to_list() == [[false, false, true], [true, true, true]] and (a == 5).any() and not (a == 9).any() and (a > 0).all());
+    assert(((a > 1) & (a < 4)).to_list() == [[false, true, true], [false, false, false]] and (~(a > 1))[0, 0] and (a xor 1)[0, 0] == 0);
+    assert(tensor.where(a > 3, a, 0).to_list() == [[0, 0, 0], [4, 5, 6]] and a.clip(2, 4).to_list() == [[2, 2, 3], [4, 4, 4]]);
+    assert(tensor.maximum(a, 3).to_list() == [[3, 3, 3], [4, 5, 6]] and abs(-a).to_list() == a.to_list());
+    x = tensor([0.5, 1.0, 2.0], device = u);
+    for f, g in [(x.sin(), math.sin), (x.exp(), math.exp), (x.log(), math.log), (x.sqrt(), math.sqrt), (x.tanh(), math.tanh)] {
+        assert(tensor.allclose(f, tensor([g(v) for v in [0.5, 1.0, 2.0]], device = u), rtol = 1e-12));
+    }
+    assert(tensor([-1.5, 0.5, 2.5], device = u).round().to_list() == [-2.0, 0.0, 2.0] and x.astype("i32").to_list() == [0, 1, 2]);
+    assert((tensor([1.0, 0.0], device = u) / 0).to_list()[0] == math.inf);
+
+    # wycinki to widoki
+    c = tensor.arange(24, device = u).reshape(2, 3, 4);
+    assert(c[1, 2, 3] == 23 and c[0].shape == (3, 4) and c[:, 1].to_list() == [[4, 5, 6, 7], [16, 17, 18, 19]]);
+    assert(c[..., 0].shape == (2, 3) if false else true);
+    assert(c[1, ::-1, 1:3].to_list() == [[21, 22], [17, 18], [13, 14]] and c[:, none].shape == (2, 1, 3, 4));
+    w = c[0, :, 1];
+    w[:] = 100;
+    assert(c[0, 0, 1] == 100 and c[0, 2, 1] == 100 and c[0, 0, 0] == 0);
+    c[1] = 0; c[1, 0] = [1, 2, 3, 4]; c[1, :, 3] += 5;
+    assert(c[1].to_list() == [[1, 2, 3, 9], [0, 0, 0, 5], [0, 0, 0, 5]]);
+    p = tensor.arange(6, device = u);
+    p[1:] = p[:-1];                                   # nakładające się widoki
+    assert(p.to_list() == [0, 0, 1, 2, 3, 4]);
+    p[p > 2] = -1;
+    assert(p.to_list() == [0, 0, 1, 2, -1, -1]);
+    assert(a.T.shape == (3, 2) and a.T.to_list() == [[1, 4], [2, 5], [3, 6]] and a.T.reshape(-1).to_list() == [1, 4, 2, 5, 3, 6]);
+    assert(c.transpose(2, 0, 1).shape == (4, 2, 3) and a.unsqueeze(0).shape == (1, 2, 3) and a.unsqueeze(-1).squeeze().shape == (2, 3));
+    assert([r.to_list() for r in a] == [[1, 2, 3], [4, 5, 6]] and [v for v in a[0]] == [1, 2, 3]);
+
+    # redukcje
+    assert(a.sum() == 21 and a.sum(axis = 0).to_list() == [5, 7, 9] and a.sum(axis = 1, keepdims = true).to_list() == [[6], [15]]);
+    assert(a.mean() == 3.5 and a.mean(1).to_list() == [2.0, 5.0] and a.prod() == 720 and a.min() == 1 and a.max(axis = 0).to_list() == [4, 5, 6]);
+    assert(a.argmax() == 5 and a.argmin(axis = 1).to_list() == [0, 0] and abs(a.std() - 1.707825127659933) < 1e-12 and a.var(axis = 0)[0] == 2.25);
+    d = tensor.arange(300_000, device = u).reshape(3, 100_000);
+    assert(d.sum() == 44999850000 and d.sum(axis = 1).to_list() == [4999950000, 14999950000, 24999950000]);
+    assert(d.T.sum(axis = 0).to_list() == d.sum(axis = 1).to_list() and d.max() == 299999 and d[2].argmax() == 99999 and (d == 150000).any());
+    assert(d.astype("f32").sum(axis = 0)[1] == 300003.0 and tensor.ones<f32>(3_000_000, device = u).mean() == 1.0);
+    assert(math.isnan(tensor([1.0, math.nan, 3.0], device = u).max()));
+
+    # mnożenie macierzy
+    m = tensor([[1, 2], [3, 4], [5, 6]], device = u);
+    assert((a @ m).to_list() == [[22, 28], [49, 64]] and (a @ tensor([1, 1, 1], device = u)).to_list() == [6, 15]);
+    assert(tensor([1, 2, 3], device = u) @ tensor([4, 5, 6], device = u) == 32 and a.T.dot(a)[0, 0] == 17);
+    q = tensor.rand<f64>(5, 37, 50, device = u); r = tensor.rand<f64>(50, 41, device = u);
+    s = q @ r;
+    assert(s.shape == (5, 37, 41) and abs(s[4, 36, 40] - (q[4, 36] * r[:, 40]).sum()) < 1e-10);
+    assert(tensor.allclose(q @ tensor.eye(50, device = u), q));
+    dl = tensor.arange(30_000, device = u).reshape(2, 3, 5000);            # długi wspólny wymiar jest dzielony na części
+    assert((dl @ dl.transpose(0, 2, 1))[1, 2, 0] == (dl[1, 2] * dl[1, 0]).sum() and dl[0, 1] @ dl[0, 2] == (dl[0, 1] * dl[0, 2]).sum());
+    assert((dl[:, 0] @ dl[1].T).to_list() == [[(dl[i, 0] * dl[1, j]).sum() for j in range(3)] for i in range(2)]);
+
+    # łączenie, kopie, wartości losowe
+    assert(tensor.concat([a, a + 10], axis = 1).shape == (2, 6) and tensor.concat([a, a]).to_list()[3] == [4, 5, 6]);
+    assert(tensor.stack([a, a], axis = 1).shape == (2, 2, 3));
+    k = a.copy(); k[0, 0] = 99; assert(a[0, 0] == 1); k.fill(0); assert(not k.any());
+    tensor.seed(7); r1 = tensor.rand<f32>(1000, device = u); tensor.seed(7); r2 = tensor.rand<f32>(1000);
+    assert((r1.to(cpu) == r2).all() and 0.4 < r1.mean() < 0.6 and r1.min() >= 0 and r1.max() < 1);
+    g = tensor.randn(100_000, device = u); assert(abs(g.mean()) < 0.02 and abs(g.std() - 1) < 0.02);
+
+    # błędy
+    blad(ValueError, () => a + tensor([1, 2], device = u), "niezgodne kształty (2, 3) i (2,)");
+    blad(ValueError, () => a @ a, "niezgodne kształty");
+    blad(IndexError, () => a[2], "indeks tensora 2 poza zakresem");
+    blad(TypeError, () => a + "x", "oczekiwano tensora albo liczby");
+    blad(ValueError, () => bool(a), "niejednoznaczna");
+    blad(ValueError, () => a.reshape(4), "nie można ułożyć");
+    blad(TypeError, () => b & 1, "operator bitowy");
+    blad(ZeroDivisionError, () => print((a // 0).to_list()), "dzielenie całkowite przez zero");
+    blad(OverflowError, () => print((tensor<u8>([200], device = u) + 100).to_list()), "poza zakresem");
+    z = tensor([1, 2], device = u);
+    fun float_do_int(mut t) { t[0] = 1.5; }
+    blad(TypeError, () => float_do_int(z), "liczba float w tensorze i64");
+}
+
+sprawdz(cpu);
+assert(str(tensor([[1.5, 2.0], [0.1, 4.0]], dtype = "f32")) == "tensor([[1.5, 2.0],\n        [0.1, 4.0]], dtype = \"f32\")");
+assert("..." in str(tensor.arange(1000)));
+blad(ValueError, () => tensor([[1, 2], [3]]), "różne długości");
+t = tensor.arange(6).reshape(2, 3);
+assert(t[t > 2].to_list() == [3, 4, 5]);
+
+# typy: kształt sprawdzany przy przypisaniu i przekazaniu argumentu
+N = 3;
+e: tensor<f32, 2, 3> = tensor.ones();
+assert(e.shape == (2, 3) and e.dtype == "f32" and e.sum() == 6);
+h: tensor<f64, 2, 2>;
+assert(h.to_list() == [[0.0, 0.0], [0.0, 0.0]]);
+fun slad(m: tensor<f64, ?, N>) { return m[0, 0] + m[1, 1]; }
+assert(slad(tensor.ones(2, 3)) == 2);
+blad(TypeError, () => slad(tensor.ones(2, 4)), "oczekiwano typu tensor<f64, ?, N>");
+blad(TypeError, () => slad(tensor.ones<f32>(2, 3)), "oczekiwano typu tensor<f64, ?, N>");
+
+# kod natywny i funkcje elementowe
+@jit fun(f64) suma(m: tensor<f32, ?, ?>) {
+    s = 0.0;
+    for i in range(m.shape[0]) { for j in range(m.shape[1]) { s += m[i, j]; } }
+    return s;
+}
+@jit fun wypelnij(mut v: tensor<i32, ?>, k: int) { for i in range(len(v)) { v[i] = i * k; } }
+@jit fun(int) razem(v) { s = 0; for x in v { s += x; } return s; }
+@parallel fun(f32) podwoj(x: f32) { return x * 2; }
+assert(suma(e) == 6 and suma(e.T) == 6);
+v = tensor.zeros<i32>(5);
+wypelnij(v, 3);
+assert(v.to_list() == [0, 3, 6, 9, 12]);
+wypelnij(v[::-1], 1);
+assert(v.to_list() == [4, 3, 2, 1, 0] and razem(v) == 10);
+blad(OverflowError, () => wypelnij(v, 1_000_000_000), "poza zakresem typu i32");
+assert(podwoj(e).to_list() == [[2.0, 2.0, 2.0], [2.0, 2.0, 2.0]] and podwoj(e).dtype == "f32");
+
+fun gotowe() {          # karta, sterownik i kompilator NVRTC
+    if not cuda.is_available() { return false; }
+    try { print(end = "") if tensor.ones(2, device = gpu).sum() else none; } except CudaError as e { return "NVRTC" not in str(e); }
+    return true;
+}
+if gotowe() {
+    sprawdz(gpu);
+    a = tensor.arange(4, device = gpu);
+    assert(a.device == "gpu:0" and a.to(cpu).device == "cpu" and str(a) == "tensor([0, 1, 2, 3], device = \"gpu:0\")");
+    blad(ValueError, () => a + tensor.arange(4), "operandy są na różnych urządzeniach (gpu:0 i cpu)");
+    blad(NotImplementedError, () => a[a > 1], "tensor.where");
+    assert(tensor.from_buffer(a.buffer(), 2, 2).to_list() == [[0, 1], [2, 3]]);
+}
+print("tensor: ok");

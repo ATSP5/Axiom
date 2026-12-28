@@ -192,8 +192,7 @@ std::string Interp::runProperty(Node* n, const EnvRef& env, const std::string& n
             }
             if (n->b && !truthy(eval(n->b, e))) { tape.data.resize(tape.pos); return o; }
             o.ran = body = true;
-            Sig r = execBlock(n->a, e, true);
-            (void)r;
+            hard(execBlock(n->a, e, true));
         } catch (AxThrow& ex) {
             o.ran = true;
             o.type = (body ? "" : "!") + typeName(ex.exc);        // "!" = błąd w przygotowaniu danych, nie w teście

@@ -1,0 +1,32 @@
+## Zadania: spawn, async / await, kanały i limit czasu.
+import time;
+import zadania;
+
+async fun(str) pobierz(nazwa: str, opoznienie: f64) {
+    await zadania.sleep(opoznienie);              # inne zadania działają w tym czasie
+    return nazwa.upper();
+}
+
+# producent i konsument połączeni kanałem
+async fun producent(kanal: Channel, n: int) {
+    for i in range(n) { await kanal.send(i * i); }
+    kanal.close();
+}
+async fun konsument(kanal: Channel) {
+    suma = 0;
+    for x in kanal { suma += x; }
+    return suma;
+}
+
+async fun main() {
+    t = time.perf_counter();
+    print(await gather([pobierz("a", 0.05), pobierz("b", 0.05), pobierz("c", 0.05)]));
+    print("trzy oczekiwania naraz:", time.perf_counter() - t < 0.14);
+
+    kanal = Channel(2);                           # w kanale mieszczą się 2 wartości: producent czeka na konsumenta
+    spawn producent(kanal, 10);
+    print("suma z kanału:", await konsument(kanal));
+
+    try { await zadania.wait_for(pobierz("wolny", 5.0), 0.02); }
+    except TimeoutError { print("przekroczony czas"); }
+}

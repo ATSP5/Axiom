@@ -141,15 +141,23 @@ Na GitHubie testy uruchamia `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `examples/generyki.ax` | `List<T>`, `Dict<K, V>`, klasy i funkcje generyczne, wnioskowanie, ograniczenia |
 | `examples/obliczenia.ax` | liczby zespolone, zakresy zmiennoprzecinkowe, bajty |
 | `examples/macierze.ax` | macierze, układ równań, regresja, wykres SVG |
-| `examples/pokaz.ax` | cała specyfikacja (kończy się błędem: tensory są planowane) |
+| `examples/pokaz.ax` | przegląd całego języka w jednym pliku |
 | `examples/cuda.ax` | kernel GPU: zbiór Mandelbrota na karcie NVIDIA |
+| `examples/cuda_redukcja.ax` | GPU: suma w blokach (pamięć wspólna, bariera), histogram z atomikami, wyjątek z karty |
+| `examples/cuda_strumienie.ax` | GPU: tensory w kernelach, własne strumienie, wiele kart |
+| `examples/tensory.ax` | tensory na CPU i GPU: wycinki, redukcje, regresja liniowa |
+| `examples/natywne.ax` | `@jit`, `parallel for`, `@parallel` |
+| `examples/zadania.ax` | `spawn`, `async`/`await`, kanały, limit czasu |
+| `examples/generatory.ax` | generatory, własne wyjątki, właściwości |
+| `examples/wlasnosc.ax` | `mut`, `move`, `needs` |
+| `examples/testy.ax` | testy i testy własności |
 
 ## Status
 
 Działa interpreter z narzędziami (testy, formatter, linter, profiler, dokumentacja, konwerter z Pythona
 i MATLAB-a, menedżer pakietów, serwer języka, debugger), a także kompilacja funkcji `@jit` przez C++,
-zadania z kanałami i FFI do C. Planowane są bytecode z maszyną wirtualną, JIT całych programów (LLVM),
-tensory i most do Pythona. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
+zadania z kanałami i FFI do C. Planowane są bytecode z maszyną wirtualną, JIT całych programów (LLVM)
+i most do Pythona. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
 
 ## Licencja
 

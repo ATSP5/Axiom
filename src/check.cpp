@@ -10,7 +10,9 @@
 //              jest niedostępna do ponownego przypisania. Kolekcji nie wolno zmieniać w pętli, która po niej idzie.
 //
 // Analiza jest lokalna dla funkcji i nie śledzi wartości o nieznanym typie: metody takich obiektów z klauzulą `needs`
-// sprawdza jeszcze interpreter (Interp::checkNeeds), a własności przez aliasy ukryte w polach i kolekcjach nie widać.
+// sprawdza jeszcze interpreter (Interp::checkNeeds). Obiekty ukryte w polach i kolekcjach śledzi analiza wskazań (Obj):
+// każda zmienna ma zbiór obiektów, na które może wskazywać, a funkcje wołane po drodze mają streszczenia (Summary).
+// Pomija ona to, czego nie umie ustalić (nieznane metody, wynik funkcji natywnych), więc nie zgłasza fałszywych błędów.
 #include "check.h"
 #include "interp.h"
 #include "lexer.h"
@@ -178,7 +180,7 @@ struct Sym {
     enum K { None, Var, Funcs, Class, Native, Module, NativeFn } k = None;
     const std::vector<FuncDecl*>* fns = nullptr;
     ClassRef cls;
-    Mod* mod = nullptr;
+    Mod* mod = nullptr;        // Module; Funcs: moduł, w którym są zdefiniowane
     std::string native;        // Native: nazwa modułu
     uint8_t needs = 0;         // NativeFn
 };
@@ -212,7 +214,7 @@ Sym fromImport(Mod* m, const Import& im, int depth) {
 Sym lookupMod(Mod* m, int name, int depth) {
     Sym s;
     auto f = m->funcs.find(name);
-    if (f != m->funcs.end()) { s.k = Sym::Funcs; s.fns = &f->second; return s; }
+    if (f != m->funcs.end()) { s.k = Sym::Funcs; s.fns = &f->second; s.mod = m; return s; }
     auto c = m->classes.find(name);
     if (c != m->classes.end()) { s.k = Sym::Class; s.cls = {c->second, m}; return s; }
     auto i = m->imports.find(name);
@@ -326,7 +328,7 @@ bool overlap(const std::string& a, const std::string& b) {
 }
 
 bool isMutator(const std::string& n) {      // metody list, słowników i zbiorów, które zmieniają obiekt
-    static const std::set<std::string> s = {"append", "extend", "insert", "pop", "popitem", "remove", "clear", "sort", "reverse", "add",
+    static const std::set<std::string> s = {"append", "fill", "extend", "insert", "pop", "popitem", "remove", "clear", "sort", "reverse", "add",
                                             "discard", "update", "setdefault"};
     return s.count(n) != 0;
 }
@@ -444,7 +446,30 @@ struct Mutation {
 // ======================================================================= analiza funkcji
 enum class Gone : uint8_t { Moved, Freed, Closed };
 struct GoneAt { Gone why; int line; };
+
+// Obiekt, na który może wskazywać zmienna. base: parametr (Param*) albo miejsce utworzenia (Node*). Obiekt pochodzący
+// z parametru pamięta drogę od niego: xs, xs[...], cfg.lista (ELEM = element kolekcji).
+constexpr int ELEM = -1;
+struct Obj {
+    const void* base = nullptr;
+    std::vector<int> path;
+    auto operator<=>(const Obj&) const = default;
+};
+using Pts = std::set<Obj>;
+using Heap = std::map<std::pair<Obj, int>, Pts>;      // (obiekt, pole albo ELEM) -> co tam zapisano
+
+// Co funkcja robi z obiektami dostępnymi przez parametry; pozwala śledzić je przez wywołania.
+struct Summary {
+    std::set<Obj> writes;              // zmieniane obiekty pochodzące z parametrów
+    Pts ret;
+    Heap heap;
+    bool ready = false;
+};
+
 struct State {
+    std::map<int, Pts> vars;
+    Heap heap;
+    std::map<Obj, int> goneObj;        // obiekty oddane przez move -> linia
     std::map<int, GoneAt> gone;        // oddane / zwolnione (na którejś ścieżce), zamknięte (na każdej)
     std::set<int> owned;               // parametry, pod które podstawiono własną wartość
     std::map<int, Gone> res;           // zasoby: Freed = pamięć z ffi.alloc, Closed = plik / gniazdo / baza
@@ -459,6 +484,13 @@ void merge(State& a, const State& b) {
     for (auto& g : b.gone) if (g.second.why != Gone::Closed) a.gone.emplace(g);
     for (auto it = a.owned.begin(); it != a.owned.end();) if (!b.owned.count(*it)) it = a.owned.erase(it); else ++it;
     for (auto& r : b.res) a.res.emplace(r);
+    for (auto& v : b.vars) a.vars[v.first].insert(v.second.begin(), v.second.end());
+    for (auto& h : b.heap) {
+        auto it = a.heap.find(h.first);
+        if (it == a.heap.end()) a.heap.insert(h);
+        else it->second.insert(h.second.begin(), h.second.end());
+    }
+    a.goneObj.insert(b.goneObj.begin(), b.goneObj.end());
 }
 
 struct Checker {
@@ -469,8 +501,18 @@ struct Checker {
     Mutation mutation;
     std::set<int> methodNames;             // metody klas tego modułu: odróżniają własne `add` od metody zbioru
 
+    // wspólne dla kontroli i cichych przebiegów liczących streszczenia
+    struct Shared {
+        std::map<const FuncDecl*, Summary> sums;
+        std::map<std::pair<const void*, const void*>, std::unique_ptr<char>> synth;   // obiekt utworzony w wywołanej funkcji
+        std::set<const void*> inLoop;                                                 // miejsca, które tworzą wiele obiektów
+    };
+    std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    bool silent = false;
+    const Summary& summary(FuncDecl* f, Mod* m, ClassRef c);
+
     void issue(CheckKind k, Node* at, const std::string& msg, FuncDecl* fn = nullptr, uint8_t needs = 0, Param* p = nullptr) {
-        if (!seen.insert(std::to_string((int)k) + ":" + std::to_string(at->line) + ":" + std::to_string(at->col) + ":" + msg).second) return;
+        if (silent || !seen.insert(std::to_string((int)k) + ":" + std::to_string(at->line) + ":" + std::to_string(at->col) + ":" + msg).second) return;
         out.push_back({k, at->line, at->col, msg, fn, needs, p});
     }
 };
@@ -490,10 +532,13 @@ struct Scope {
     std::map<int, Node*> created;          // x = Klasa(...) (jedyne przypisanie x)
     std::map<int, Node*> allocs;           // x = ffi.alloc(...)
     std::set<int> released;                // zwolnione, zwrócone, zapisane gdzieś dalej
-    struct Loop { std::string path; Node* at; };
+    struct Loop { std::string path; Node* at; Pts objs; };
     std::vector<Loop> loops;
     int exitDepth = 1 << 30;               // od której pętli wychodzi się zaraz po bieżącej instrukcji
     std::vector<State*> tryStates;
+    const State* outer = nullptr;          // stan funkcji zewnętrznej w miejscu definicji
+    Summary* sum = nullptr;
+    std::map<Node*, Pts> compValue;        // elementy listy składanej
 
     Scope(Checker& c, Scope* u, FuncDecl* f, bool lam, ClassRef cr) : ck(c), up(u), fn(f), lambda(lam), cls(cr) {}
 
@@ -601,7 +646,15 @@ struct Scope {
     // ---- własność
     void useVar(Node* e, State& st) {
         auto g = st.gone.find(e->name);
-        if (g == st.gone.end() || st.dead) return;
+        if (st.dead) return;
+        if (g == st.gone.end()) {
+            auto v = st.vars.find(e->name);
+            if (st.goneObj.empty() || v == st.vars.end() || v->second.size() != 1) return;
+            auto o = st.goneObj.find(*v->second.begin());
+            if (o != st.goneObj.end())
+                ck.issue(CheckKind::Ownership, e, "zmienna '" + nameOf(e->name) + "' wskazuje ten sam obiekt, który został oddany (move) w linii " + std::to_string(o->second));
+            return;
+        }
         std::string n = "'" + nameOf(e->name) + "'", ln = std::to_string(g->second.line);
         if (g->second.why == Gone::Moved)
             ck.issue(CheckKind::Ownership, e, "zmienna " + n + " została oddana (move) w linii " + ln + " — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(" + nameOf(e->name) + ")");
@@ -629,15 +682,247 @@ struct Scope {
             return;
         }
         released.insert(e->name);
+        const Pts objs = pts(e, st);
+        if (objs.size() == 1 && single(*objs.begin())) st.goneObj[*objs.begin()] = at->line;
         st.gone[e->name] = {Gone::Moved, at->line};
         for (State* t : tryStates) t->gone[e->name] = {Gone::Moved, at->line};
     }
-    void assign(int name, State& st) { st.gone.erase(name); st.owned.insert(name); st.res.erase(name); }
+    void assign(int name, State& st) { st.gone.erase(name); st.owned.insert(name); st.res.erase(name); st.vars[name].clear(); }
+
+    // ---- wskazania
+    static bool single(const Obj& o, const Checker& ck) {      // jeden konkretny obiekt, a nie „któryś z wielu”
+        return !ck.sh->inLoop.count(o.base) && std::find(o.path.begin(), o.path.end(), ELEM) == o.path.end() && o.path.size() < 4;
+    }
+    bool single(const Obj& o) const { return single(o, ck); }
+    Scope* paramScope(const void* base, Param** out = nullptr) {
+        for (Scope* s = this; s; s = s->up)
+            if (s->fn) for (auto& p : s->fn->params) if (&p == base) { if (out) *out = &p; return s; }
+        return nullptr;
+    }
+    Obj alloc(const void* site) {
+        if (!loops.empty()) ck.sh->inLoop.insert(site);
+        return Obj{site, {}};
+    }
+    Pts region(const Obj& o, int f) {
+        if (!paramScope(o.base)) return {};
+        if (o.path.size() >= 4) return {o};
+        Obj x = o;
+        x.path.push_back(f);
+        return {x};
+    }
+    Pts field(const Obj& o, int f, const State& st) {
+        auto it = st.heap.find({o, f});
+        return it != st.heap.end() ? it->second : region(o, f);
+    }
+    Pts fields(const Pts& v, int f, const State& st) {
+        Pts r;
+        for (auto& o : v) { Pts x = field(o, f, st); r.insert(x.begin(), x.end()); }
+        return r;
+    }
+    Pts walk(Pts v, const std::vector<int>& path, const State& st) {
+        for (int f : path) v = fields(v, f, st);
+        return v;
+    }
+    void put(const Pts& to, int f, const Pts& v, State& st, bool replace) {
+        for (auto& o : to) {
+            Pts& slot = st.heap.try_emplace({o, f}, replace && to.size() == 1 ? Pts{} : region(o, f)).first->second;
+            if (replace && to.size() == 1) slot = v; else slot.insert(v.begin(), v.end());
+        }
+    }
+    static void join(Pts& a, const Pts& b) { a.insert(b.begin(), b.end()); }
+
+    Pts named(int name, const State& st) {
+        auto it = st.vars.find(name);
+        if (it != st.vars.end()) return it->second;
+        if (fn && cls && fieldOf(cls, name) && !owner(name)) {      // pole bez this
+            Pts t = named(thisName(), st);
+            return fields(t, name, st);
+        }
+        return up && outer ? up->named(name, *outer) : Pts{};
+    }
+    Pts fresh(Node* site, const Pts& elems, State& st) {
+        if (elems.empty() && site->k == NK::Binary) return {};
+        Obj o = alloc(site);
+        st.heap[{o, ELEM}] = elems;
+        return {o};
+    }
+    // obiekty, na które może wskazywać wartość wyrażenia (wołane po ex, które zapisuje skutki wywołań)
+    Pts pts(Node* e, State& st) {
+        if (!e) return {};
+        switch (e->k) {
+            case NK::Name: return named(e->name, st);
+            case NK::Move: case NK::Await: case NK::Walrus: return pts(e->a, st);
+            case NK::Attr: {
+                Sym b = symOf(e->a);
+                if (b.k == Sym::Module || b.k == Sym::Native || b.k == Sym::Class) return {};
+                if (ClassRef k = classOf(e->a)) if (Node* p = propertyOf(k, e->name)) if (p->a) return {};
+                return fields(pts(e->a, st), e->name, st);
+            }
+            case NK::Index:
+                if (e->list.size() != 1) return {};
+                if (e->list[0]->k == NK::Slice) return fresh(e, fields(pts(e->a, st), ELEM, st), st);
+                return fields(pts(e->a, st), ELEM, st);
+            case NK::List: case NK::Tuple: case NK::Set: {
+                Pts v;
+                for (Node* x : e->list) join(v, x->k == NK::Starred ? fields(pts(x->a, st), ELEM, st) : pts(x, st));
+                return fresh(e, v, st);
+            }
+            case NK::Dict: {
+                Pts v;
+                for (size_t i = 0; i < e->list2.size(); i++) join(v, e->list[i] ? pts(e->list2[i], st) : fields(pts(e->list2[i], st), ELEM, st));
+                return fresh(e, v, st);
+            }
+            case NK::ListComp: case NK::SetComp: case NK::DictComp: case NK::GenComp: return fresh(e, compValue[e], st);
+            case NK::Ternary: { Pts v = pts(e->a, st); join(v, pts(e->c, st)); return v; }
+            case NK::And: case NK::Or: case NK::Coalesce: {
+                Pts v = pts(e->a, st);
+                join(v, pts(e->b, st));
+                for (Node* x : e->list) join(v, pts(x, st));
+                return v;
+            }
+            case NK::Binary: {
+                if (e->op != OP_ADD) return {};
+                Pts v = fields(pts(e->a, st), ELEM, st);
+                join(v, fields(pts(e->b, st), ELEM, st));
+                return fresh(e, v, st);
+            }
+            case NK::Call: { auto it = callValue.find(e); return it == callValue.end() ? Pts{} : it->second; }
+            default: return {};
+        }
+    }
+    std::map<Node*, Pts> callValue;
+
+    static std::string text(Node* e) {
+        if (!e) return "";
+        if (e->k == NK::Name) return nameOf(e->name);
+        if (e->k == NK::Attr) return text(e->a) + "." + nameOf(e->name);
+        if (e->k == NK::Index) return text(e->a) + "[" + (e->list.size() == 1 && e->list[0]->k == NK::Int ? std::to_string(e->list[0]->ival) : "...") + "]";
+        if (e->k == NK::Call) return text(e->a) + "(...)";
+        return "...";
+    }
+    // zmiana obiektów `objs`, do których prowadzi wyrażenie `path`
+    void writeObjs(const Pts& objs, Node* path, Node* at, const std::string& how, State& st) {
+        if (st.dead) return;
+        for (auto& o : objs) {
+            Param* p = nullptr;
+            Scope* o2 = paramScope(o.base, &p);
+            if (!o2) continue;
+            if (o2 == this && sum) sum->writes.insert(o);
+            if (o2->lambda || p->name == thisName() || p->mode != ParamMode::Read || p->kind != ParamKind::Normal || valueType(p->type)) continue;
+            const std::string t = text(path);
+            ck.issue(CheckKind::Ownership, at, how + " zmienia " + (o.path.empty() ? "" : "zawartość ") + (o.path.empty() ? "parametr '" : "parametru '") + nameOf(p->name) + "'" +
+                     (t.empty() || t == nameOf(p->name) ? "" : " (przez '" + t + "')") + ", który funkcja '" + o2->fn->name +
+                     "' tylko pożycza do odczytu — zadeklaruj: mut " + nameOf(p->name), nullptr, 0, p);
+            return;
+        }
+    }
+    // skutki wywołania funkcji Axiom według jej streszczenia; wynik trafia do callValue
+    void apply(Node* call, FuncDecl* f, Mod* m, ClassRef c, const std::map<const void*, std::pair<Pts, Node*>>& args, State& st) {
+        const Summary s = ck.summary(f, m, c);
+        for (auto& w : s.writes) {
+            auto it = args.find(w.base);
+            if (it == args.end()) continue;
+            const Param* p = static_cast<const Param*>(w.base);
+            if (p->mode == ParamMode::Read && p->name != thisName()) continue;      // błąd zgłasza sama ta funkcja
+            if (w.path.empty()) { if (p->name == thisName() && sum) writeObjs(it->second.first, it->second.second, call, "'" + f->name + "'", st); continue; }
+            writeObjs(walk(it->second.first, w.path, st), it->second.second, call, "wywołanie '" + f->name + "'", st);
+        }
+        std::set<Obj> done;
+        std::function<Pts(const Pts&, int)> map = [&](const Pts& v, int depth) {
+            Pts r;
+            for (auto& o : v) {
+                auto it = args.find(o.base);
+                if (it != args.end()) { join(r, walk(it->second.first, o.path, st)); continue; }
+                bool isParam = false;
+                for (auto& p : f->params) if (&p == o.base) isParam = true;
+                if (isParam || depth > 3) continue;
+                auto& id = ck.sh->synth[{call, o.base}];
+                if (!id) id = std::make_unique<char>();
+                Obj n = alloc(id.get());
+                r.insert(n);
+                if (!done.insert(o).second) continue;
+                for (auto& h : s.heap) if (h.first.first == o) put({n}, h.first.second, map(h.second, depth + 1), st, true);
+            }
+            return r;
+        };
+        for (auto& h : s.heap) {
+            auto it = args.find(h.first.first.base);
+            if (it == args.end()) continue;
+            const Pts to = walk(it->second.first, h.first.first.path, st), v = map(h.second, 0);
+            if (!v.empty()) put(to, h.first.second, v, st, false);
+        }
+        if (!f->hasYield) callValue[call] = map(s.ret, 0);
+    }
+    // wbudowane kolekcje: co zapisują i co zwracają ich metody
+    void containerCall(Node* e, State& st) {
+        const std::string m = nameOf(e->a->name);
+        const Pts recv = pts(e->a->a, st);
+        auto arg = [&](size_t i) { return i < e->list.size() ? pts(e->list[i]->a, st) : Pts{}; };
+        const size_t n = e->list.size();
+        if (n && (m == "append" || m == "add" || m == "insert" || m == "push")) put(recv, ELEM, arg(n - 1), st, false);
+        else if (n && (m == "extend" || m == "update")) put(recv, ELEM, fields(arg(0), ELEM, st), st, false);
+        else if (m == "setdefault" && n) { put(recv, ELEM, arg(1), st, false); callValue[e] = fields(recv, ELEM, st); }
+        else if (m == "pop" || m == "get" || m == "popitem") { Pts v = fields(recv, ELEM, st); if (m != "popitem") join(v, arg(1)); callValue[e] = v; }
+        else if (m == "copy" || m == "values") callValue[e] = fresh(e, fields(recv, ELEM, st), st);
+        else if (m == "items") {
+            auto& id = ck.sh->synth[{e, nullptr}];
+            if (!id) id = std::make_unique<char>();
+            Obj pair = alloc(id.get());
+            st.heap[{pair, ELEM}] = fields(recv, ELEM, st);
+            callValue[e] = fresh(e, {pair}, st);
+        }
+    }
+    void builtinCall(Node* e, const std::string& n, State& st) {
+        if (e->list.empty()) return;
+        const Pts v = fields(pts(e->list[0]->a, st), ELEM, st);
+        if (n == "list" || n == "sorted" || n == "tuple" || n == "set" || n == "reversed" || n == "dict") callValue[e] = fresh(e, v, st);
+        else if (n == "next") callValue[e] = v;
+        else if (n == "enumerate" || n == "zip") {
+            Pts all;
+            for (Node* a : e->list) join(all, fields(pts(a->a, st), ELEM, st));
+            auto& id = ck.sh->synth[{e, nullptr}];
+            if (!id) id = std::make_unique<char>();
+            Obj pair = alloc(id.get());
+            st.heap[{pair, ELEM}] = all;
+            callValue[e] = fresh(e, {pair}, st);
+        }
+    }
+    // a, b = b, a: każdy cel dostaje tylko swoją wartość; sama zamiana nazw nie tworzy drugiej nazwy tego samego obiektu
+    std::set<std::pair<int, int>> swapped;
+    bool bindParallel(Node* t, Node* e, State& st) {
+        if (!e || t->k != NK::Tuple || e->k != NK::Tuple || t->list.size() != e->list.size()) return false;
+        for (Node* x : t->list) if (x->k == NK::Starred) return false;
+        for (Node* x : e->list) if (x->k == NK::Starred) return false;
+        std::vector<Pts> v;
+        std::multiset<int> to, from;
+        for (Node* x : e->list) { v.push_back(pts(x, st)); from.insert(x->k == NK::Name ? x->name : -1); }
+        for (Node* x : t->list) to.insert(x->k == NK::Name ? x->name : -2);
+        if (to == from) for (int a : to) for (int b : to) if (a != b) swapped.insert({a, b});
+        for (size_t i = 0; i < v.size(); i++) bind(t->list[i], v[i], st);
+        return true;
+    }
+    void bind(Node* t, const Pts& v, State& st) {        // cel przypisania dostaje wartość (po target)
+        if (!t) return;
+        switch (t->k) {
+            case NK::Name:
+                if (fn && cls && !local(t->name) && !owner(t->name) && fieldOf(cls, t->name)) { put(named(thisName(), st), t->name, v, st, true); st.vars.erase(t->name); return; }
+                for (auto& o : v) st.goneObj.erase(o);
+                st.vars[t->name] = v;
+                return;
+            case NK::Tuple: case NK::List: { Pts x = fields(v, ELEM, st); for (Node* y : t->list) bind(y->k == NK::Starred ? nullptr : y, x, st); return; }
+            case NK::Attr: put(pts(t->a, st), t->name, v, st, true); return;
+            case NK::Index: put(pts(t->a, st), ELEM, v, st, false); return;
+            default: return;
+        }
+    }
 
     // zapis do obiektu osiągalnego przez `path` (pole, element, metoda zmieniająca, argument mut)
     void write(Node* path, Node* at, const std::string& how, State& st) {
+        if (!writeName(path, at, how, st) || sum) writeObjs(pts(path, st), path, at, how, st);
+    }
+    bool writeName(Node* path, Node* at, const std::string& how, State& st) {
         Node* r = rootOf(path);
-        if (!r || r->name == thisName()) return;
+        if (!r || r->name == thisName()) return false;
         int name = r->name;
         Scope* o = owner(name);
         for (int i = 0; o && i < 8; i++) {      // y = x: zapis przez y zmienia x
@@ -646,15 +931,22 @@ struct Scope {
             name = a->second->name;
             o = o->owner(name);
         }
-        if (!o || o->lambda) return;
+        if (!o || o->lambda) return false;
         Param* p = o->param(name);
-        if (!p || p->mode != ParamMode::Read || p->kind != ParamKind::Normal || valueType(p->type)) return;
-        if (o == this && st.owned.count(name)) return;
+        if (!p || p->mode != ParamMode::Read || p->kind != ParamKind::Normal || valueType(p->type)) return false;
+        if (o == this && st.owned.count(name)) return false;
         ck.issue(CheckKind::Ownership, at, how + " zmienia parametr '" + nameOf(name) + "', który funkcja '" + o->fn->name +
                  "' tylko pożycza do odczytu — zadeklaruj: mut " + nameOf(name), nullptr, 0, p);
+        return true;
     }
-    void structural(Node* recv, Node* at, State&) {     // zmiana kolekcji, po której idzie pętla
+    void structural(Node* recv, Node* at, State& st) {     // zmiana kolekcji, po której idzie pętla
         std::string p = pathOf(recv);
+        const Pts objs = pts(recv, st);
+        if (objs.size() == 1 && single(*objs.begin()))
+            for (size_t i = 0; i < loops.size(); i++)
+                if (loops[i].path != p && loops[i].objs == objs && (int)i + 1 < exitDepth)
+                    ck.issue(CheckKind::Ownership, at, "zmiana '" + text(recv) + "' w pętli, która przechodzi po tym samym obiekcie (linia " +
+                             std::to_string(loops[i].at->line) + ") — przejdź po kopii: list(...)");
         if (p.empty()) return;
         for (size_t i = 0; i < loops.size(); i++)
             if (loops[i].path == p && (int)i + 1 < exitDepth)
@@ -685,7 +977,8 @@ struct Scope {
     }
 
     // argumenty wywołania funkcji Axiom: tryby parametrów i aliasy
-    void bindArgs(Node* call, const std::vector<FuncDecl*>& fns, bool method, State& st, std::set<Node*>& moved) {
+    // m / c: moduł i klasa funkcji, self: obiekt, na którym wołana jest metoda (konstruktor: tworzony obiekt)
+    void bindArgs(Node* call, const std::vector<FuncDecl*>& fns, bool method, State& st, std::set<Node*>& moved, Mod* m, ClassRef c = {}, const Pts& self = {}, Node* selfAt = nullptr) {
         FuncDecl* f = nullptr;
         int hits = 0;
         for (FuncDecl* x : fns) {
@@ -700,19 +993,67 @@ struct Scope {
             if (a->k == NK::ArgKw) { for (auto& p : f->params) if (p.name == a->name) bound.push_back({&p, a->a}); continue; }
             if (i < f->params.size() && f->params[i].kind == ParamKind::Normal) bound.push_back({&f->params[i++], a->a});
         }
+        std::map<const void*, std::pair<Pts, Node*>> args;
+        for (auto& [p, a] : bound) args[p] = {pts(a, st), a};
+        if (f->isMethod && !f->params.empty()) args[&f->params[0]] = {self, selfAt};
         for (auto& [p, a] : bound) {
+            const Pts& v = args[p].first;
             if (p->mode == ParamMode::Mut) {
+                if (v.size() == 1 && single(*v.begin()))
+                    for (auto& [q, b] : bound)
+                        if (q != p && !valueType(q->type) && !overlap(regionOf(a), regionOf(b)) && !(a->k == NK::Name && b->k == NK::Name && swapped.count({a->name, b->name})) && reaches(args[q].first, *v.begin(), st))
+                            ck.issue(CheckKind::Ownership, b, "'" + text(b) + "' prowadzi do obiektu '" + text(a) + "', który wywołanie '" + f->name + "' zmienia (mut " + nameOf(p->name) + ")");
                 write(a, a, "przekazanie do 'mut " + nameOf(p->name) + "' w '" + f->name + "'", st);
                 std::string r = regionOf(a);
                 for (auto& [q, b] : bound)
                     if (q != p && !valueType(q->type) && overlap(r, regionOf(b)))
                         ck.issue(CheckKind::Ownership, b, "'" + regionOf(b) + "' jest jednocześnie zmieniane (mut " + nameOf(p->name) + ") i przekazane jako '" +
                                  nameOf(q->name) + "' w wywołaniu '" + f->name + "'");
-            } else if (p->mode == ParamMode::Move && a->k == NK::Name && !valueType(p->type)) moved.insert(a);
+            } else if (p->mode == ParamMode::Move && !valueType(p->type)) {
+                if (a->k == NK::Name) moved.insert(a);
+                for (auto& o : v) {      // cudzy obiekt pod inną nazwą
+                    Param* q = nullptr;
+                    Scope* s = o.path.empty() ? paramScope(o.base, &q) : nullptr;
+                    if (!s || s->lambda || q->mode != ParamMode::Read || q->kind != ParamKind::Normal || q->name == thisName() || (a->k == NK::Name && a->name == q->name)) continue;
+                    ck.issue(CheckKind::Ownership, a, "nie można oddać '" + text(a) + "': to pożyczony parametr '" + nameOf(q->name) + "' — zadeklaruj: move " + nameOf(q->name));
+                    break;
+                }
+            }
         }
+        apply(call, f, m ? m : ck.mod, c, args, st);
+    }
+    bool reaches(const Pts& from, const Obj& what, const State& st) {      // przez pola i elementy zapisane w tej funkcji
+        Pts seen = from, now = from;
+        for (int depth = 0; depth < 4 && !now.empty(); depth++) {
+            if (now.count(what)) return true;
+            Pts next;
+            for (auto& h : st.heap) if (now.count(h.first.first)) for (auto& o : h.second) if (seen.insert(o).second) next.insert(o);
+            now = std::move(next);
+        }
+        return false;
+    }
+
+    void construct(Node* e, ClassRef k, State& st, std::set<Node*>& moved) {
+        const Obj o = alloc(e);
+        for (auto it = st.heap.begin(); it != st.heap.end();) if (it->first.first == o) it = st.heap.erase(it); else ++it;
+        auto con = methodsOf(k, intern("__init__"));
+        if (!con.empty()) bindArgs(e, con, true, st, moved, k.m, k, {o}, e);
+        else {                      // konstruktor automatyczny: argumenty trafiają do pól
+            std::vector<int> names;
+            auto all = linear(k);
+            for (auto r = all.rbegin(); r != all.rend(); ++r)
+                if (r->c->body) for (Node* s : r->c->body->list) if (s && s->k == NK::Decl && !s->flag && !s->flag2) names.push_back(s->name);
+            size_t i = 0;
+            for (Node* a : e->list) {
+                if (a->k == NK::ArgKw) put({o}, a->name, pts(a->a, st), st, true);
+                else if (a->k == NK::ArgPos && i < names.size()) put({o}, names[i++], pts(a->a, st), st, true);
+            }
+        }
+        callValue[e] = {o};
     }
 
     void call(Node* e, State& st) {
+        callValue.erase(e);
         Node* c = e->a;
         std::set<Node*> moved;
         bool nativeFree = false;
@@ -721,8 +1062,8 @@ struct Scope {
             if (base.k == Sym::Module || base.k == Sym::Native) {
                 Sym s = moduleAttr(base, c->name);
                 mention(c, s);
-                if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
-                if (s.k == Sym::Class) bindArgs(e, methodsOf(s.cls, intern("__init__")), true, st, moved);
+                if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved, s.mod);
+                if (s.k == Sym::Class) construct(e, s.cls, st, moved);
                 nativeFree = base.native == "ffi" && nameOf(c->name) == "free";
             } else {
                 std::string m = nameOf(c->name);
@@ -735,8 +1076,9 @@ struct Scope {
                 if (ClassRef k = base.k == Sym::Class ? base.cls : classOf(c->a)) {
                     auto ms = methodsOf(k, c->name);
                     need(c, needsOf(ms), show(c).empty() ? m : show(c));
-                    if (!ms.empty()) bindArgs(e, ms, true, st, moved);
-                }
+                    if (!ms.empty()) bindArgs(e, ms, true, st, moved, k.m, k, pts(c->a, st), c->a);
+                    else if (base.k != Sym::Class) containerCall(e, st);
+                } else containerCall(e, st);
                 if (base.k != Sym::Class && mutates(c->a, c->name)) {
                     write(c->a, c, "metoda '" + m + "'", st);
                     if (isMutator(m)) structural(c->a, c, st);
@@ -753,15 +1095,16 @@ struct Scope {
                     if (nm->name != del3) structural(e->list[0]->a, e, st);
                 }
             } else ex(c, st);
-            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
-            if (s.k == Sym::Class) bindArgs(e, methodsOf(s.cls, intern("__init__")), true, st, moved);
+            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved, s.mod);
+            else if (s.k == Sym::Class) construct(e, s.cls, st, moved);
+            else if (s.k != Sym::Var && c->k == NK::Name) builtinCall(e, nameOf(c->name), st);
         } else ex(c, st);
         // gpu.atomic_add(bufor, i, v) zmienia bufor; cuda.launch(kernel, ...)(argumenty) przekazuje je do parametrów kernela
         auto builtinAttr = [&](Node* x, const char* mod) { return x && x->k == NK::Attr && x->a->k == NK::Name && nameOf(x->a->name) == mod && resolve(x->a->name).k == Sym::None; };
         if (builtinAttr(c, "gpu") && nameOf(c->name).compare(0, 7, "atomic_") == 0 && !e->list.empty()) write(e->list[0]->a, c, "'gpu." + nameOf(c->name) + "'", st);
         if (c->k == NK::Call && builtinAttr(c->a, "cuda") && nameOf(c->a->name) == "launch" && !c->list.empty()) {
             Sym s = symOf(c->list[0]->a);
-            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
+            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved, s.mod);
         }
         for (Node* a : e->list) borrow(a->a, st);
         for (Node* a : moved) moveVar(a, st, a);
@@ -784,6 +1127,7 @@ struct Scope {
         for (auto& [n, at] : names) if (!st.dead && st.gone.count(n) && st.gone[n].why != Gone::Closed && !std::any_of(f->params.begin(), f->params.end(), [&, id = n](const Param& p) { return p.name == id; })) useVar(at, st);
         for (auto& p : f->params) ex(p.deflt, st);
         Scope s(ck, this, f, lam, c);
+        s.outer = &st;
         s.run(f->body, f->exprBody);
         (void)e;
     }
@@ -828,13 +1172,16 @@ struct Scope {
                 return;
             }
             case NK::Ternary: borrow(e->b, st); branch(st, {[&](State& s) { ex(e->a, s); }, [&](State& s) { ex(e->c, s); }}); return;
-            case NK::Walrus: ex(e->a, st); if (e->name >= 0) assign(e->name, st); return;
+            case NK::Walrus: ex(e->a, st); if (e->name >= 0) { assign(e->name, st); st.vars[e->name] = pts(e->a, st); } return;
             case NK::ListComp: case NK::SetComp: case NK::DictComp: case NK::GenComp: {
+                const auto saved = st.vars;          // zmienne listy składanej nie wychodzą poza nią
                 for (int pass = 0; pass < 2; pass++) {
-                    for (Node* f : e->list) if (f && f->k == NK::CompFor) { borrow(f->b, st); target(f->a, st); for (Node* c : f->list) ex(c, st); }
+                    for (Node* f : e->list) if (f && f->k == NK::CompFor) { borrow(f->b, st); Pts v = fields(pts(f->b, st), ELEM, st); target(f->a, st); bind(f->a, v, st); for (Node* c : f->list) ex(c, st); }
                     ex(e->a, st);
                     ex(e->b, st);
                 }
+                compValue[e] = pts(e->k == NK::DictComp ? e->b : e->a, st);
+                st.vars = saved;
                 return;
             }
             case NK::Query:
@@ -871,7 +1218,7 @@ struct Scope {
     }
     void loop(Node* iter, Node* at, const std::function<void(State&)>& body, State& st) {
         State entry = st;
-        loops.push_back({iter ? pathOf(iter) : "", at});
+        loops.push_back({iter ? pathOf(iter) : "", at, iter ? pts(iter, st) : Pts{}});
         const int saved = exitDepth;
         exitDepth = 1 << 30;
         for (int pass = 0; pass < 2; pass++) {       // drugie przejście widzi stan po poprzednim obiegu
@@ -913,6 +1260,7 @@ struct Scope {
         static const std::set<std::string> num = {"int", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "float", "bool"};
         static const std::set<std::string> elem = {"f32", "f64", "float", "i32", "i64", "int", "u8"};
         if (t->name == "buffer") return t->args.size() == 1 && kernelType(t->args[0]) && elem.count(t->args[0]->name) != 0;
+        if (t->name == "tensor") return t->args.size() >= 2 && t->args.size() <= 5 && kernelType(t->args[0]) && (elem.count(t->args[0]->name) || t->args[0]->name == "bool");
         return num.count(t->name) != 0;
     }
     void decorators(std::vector<Node*>& decs, FuncDecl* f) {
@@ -935,8 +1283,8 @@ struct Scope {
         for (auto& p : f->params) {
             const std::string pn = nameOf(p.name);
             if (p.kind != ParamKind::Normal || p.kwOnly) bad("parametr '" + pn + "' — kernel przyjmuje tylko zwykłe parametry");
-            else if (!p.type) bad("parametr '" + pn + "' nie ma typu (liczby, bool, buffer<T>)");
-            else if (!kernelType(p.type)) bad("typ parametru '" + pn + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>)");
+            else if (!p.type) bad("parametr '" + pn + "' nie ma typu (liczby, bool, buffer<T>, tensor<T, ?>)");
+            else if (!kernelType(p.type)) bad("typ parametru '" + pn + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>, tensor<T, wymiary>)");
         }
         if (n == "cuda" && f->ret && f->ret->name != "none") bad("kernel nie może zwracać wartości — wynik zapisz do bufora (mut)");
     }
@@ -949,13 +1297,14 @@ struct Scope {
             case NK::Assign: {
                 if (s->a && s->a->k == NK::Name && s->list.size() == 1 && s->list[0]->k == NK::Name) { useVar(s->a, st); released.insert(s->a->name); mention(s->a, resolve(s->a->name)); }
                 else ex(s->a, st);
-                for (Node* t : s->list) target(t, st);
+                const Pts v = pts(s->a, st);
+                for (Node* t : s->list) { target(t, st); if (!bindParallel(t, s->a, st)) bind(t, v, st); }
                 if (s->list.size() == 1 && s->list[0]->k == NK::Name) bindResource(s->list[0]->name, s->a, s, st);
                 return;
             }
             case NK::Decl:
                 ex(s->a, st);
-                assign(s->name, st);
+                { const Pts v = pts(s->a, st); assign(s->name, st); st.vars[s->name] = v; }
                 bindResource(s->name, s->a, s, st);
                 return;
             case NK::AugAssign:
@@ -966,7 +1315,11 @@ struct Scope {
                 } else write(s->a->a, s->a, s->a->k == NK::Attr ? "przypisanie do pola" : "przypisanie do elementu", st);
                 return;
             case NK::ExprStmt: borrow(s->a, st); return;
-            case NK::Return: case NK::Raise: ex(s->a, st); ex(s->b, st); st.dead = true; return;
+            case NK::Return: case NK::Raise:
+                ex(s->a, st); ex(s->b, st);
+                if (sum && !st.dead) { if (s->k == NK::Return) join(sum->ret, pts(s->a, st)); leave(st); }
+                st.dead = true;
+                return;
             case NK::Break: if (!breaks.empty()) merge(breaks.back(), st); st.dead = true; return;
             case NK::Continue: if (!breaks.empty()) merge(breaks.back(), st); st.dead = true; return;
             case NK::If: case NK::IfExpr: {
@@ -991,7 +1344,7 @@ struct Scope {
                 borrow(s->b, st);
                 Node* it = s->b;
                 if (it->k == NK::Call && it->a->k == NK::Name && nameOf(it->a->name) == "enumerate" && !it->list.empty()) it = it->list[0]->a;
-                loop(it, s, [&](State& x) { target(s->a, x); block(s->c, x); }, st);
+                loop(it, s, [&](State& x) { const Pts v = fields(pts(s->b, x), ELEM, x); target(s->a, x); bind(s->a, v, x); block(s->c, x); }, st);
                 block(s->d, st);
                 return;
             }
@@ -1096,17 +1449,38 @@ struct Scope {
         };
         scan(body);
     }
+    void leave(const State& st) { for (auto& h : st.heap) join(sum->heap[h.first], h.second); }
     void run(Node* body, bool expr) {
         if (!body) return;
         prepare(body);
         State st;
+        if (outer) st.heap = outer->heap;
+        if (fn) for (auto& p : fn->params) if (!valueType(p.type)) st.vars[p.name] = {Obj{&p, {}}}; else st.vars[p.name] = {};
         ex(pre, st);
-        if (expr) ex(body, st); else block(body, st);
+        if (expr) { ex(body, st); if (sum) join(sum->ret, pts(body, st)); }
+        else block(body, st);
+        if (sum && !st.dead) leave(st);
         for (auto& [n, at] : allocs)
             if (!released.count(n) && !captured.count(n))
                 ck.issue(CheckKind::Ownership, at, "pamięć '" + nameOf(n) + "' z ffi.alloc nigdy nie jest zwalniana — dodaj: defer ffi.free(" + nameOf(n) + ");");
     }
 };
+
+const Summary& Checker::summary(FuncDecl* f, Mod* m, ClassRef c) {
+    auto [it, added] = sh->sums.try_emplace(f);
+    if (!added || !f->body || f->noBody) return it->second;      // także rekurencja: streszczenie jeszcze puste
+    static const CheckOptions none;
+    Checker quiet{m, none, {}, {}, {}, {}};
+    quiet.sh = sh;
+    quiet.silent = true;
+    quiet.methodNames = methodNames;
+    Summary s;
+    Scope sc(quiet, nullptr, f, false, c);
+    sc.sum = &s;
+    sc.run(f->body, f->exprBody);
+    s.ready = true;
+    return sh->sums[f] = std::move(s);
+}
 
 } // namespace
 

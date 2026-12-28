@@ -17,7 +17,7 @@ Rozszerzenie plików: `.ax`. Kodowanie źródeł: UTF-8.
 >
 > | Działa | Planowane |
 > |---|---|
-> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test` i testy własności (22.1), własność `mut`/`move` (8.2), zależności `needs` (8.3), `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), kernele `@cuda` (15), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), tensory n-wymiarowe (16), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
+> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test` i testy własności (22.1), własność `mut`/`move` (8.2), zależności `needs` (8.3), `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), kernele `@cuda` (15), tensory na CPU i kartach NVIDIA (16), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
 
 ---
 
@@ -786,8 +786,18 @@ Przypisanie `x = ...` do parametru zmienia tylko zmienną lokalną, więc `mut` 
 `fun f(xs) { xs = list(xs); xs.append(1); }`. Liczby, `bool`, `str` i `bytes` są niezmienne, więc `move` niczego
 im nie odbiera. `this` i parametry lambd można zmieniać bez oznaczeń. Kopię daje `copy.deepcopy(x)`.
 
-Kontrola jest lokalna: nie śledzi obiektów zapisanych w polach i kolekcjach. Pamięć jest i tak zwalniana dopiero
-po zniknięciu ostatniej referencji, więc niewykryty alias nie prowadzi do odczytu zwolnionego obiektu.
+Kontrola śledzi też obiekty schowane w polach, kolekcjach i wynikach funkcji Axiom:
+
+```axiom
+fun zle(xs: List<int>) {
+    pudla = [xs];
+    pudla[0].append(1);            # błąd: zmienia parametr 'xs' (przez 'pudla[0]')
+}
+```
+
+Nie widzi zmian robionych przez obiekty nieznanego pochodzenia (np. zwrócone z kodu C albo z metody obiektu o nieznanym
+typie), a gdy zmienna może wskazywać kilka obiektów, zgłasza błąd tylko wtedy, gdy jest go pewna. Pamięć jest i tak
+zwalniana dopiero po zniknięciu ostatniej referencji, więc niewykryty alias nie prowadzi do odczytu zwolnionego obiektu.
 
 ### 8.3 Zależności: `needs`
 
@@ -1470,7 +1480,7 @@ zagnieżdżonych trzeba użyć jawnego `lambda`.
 > **Stan:** planowane (etap 5); `parallel(device = gpu)` zgłasza `NotImplementedError`.
 
 Dla źródeł tensorowych zapytania są tłumaczone na operacje kolumnowe, a z `device = gpu` na kernele
-(lambdy muszą wtedy spełniać ograniczenia `@cuda`, patrz 15.4):
+(lambdy muszą wtedy spełniać ograniczenia `@cuda`, patrz 15.5):
 
 ```axiom
 t: tensor<f32, ?> = czujnik.odczyty();
@@ -1505,9 +1515,8 @@ async fun monitoruj(zdarzenia: Channel[Zdarzenie]) {
 
 ## 15. GPU / CUDA
 
-> **Stan:** działają kernele `@cuda` na kartach NVIDIA, `buffer<T>`, `cuda.launch`, `gpu.*` i wyjątki z karty.
-> Planowane: tensory na GPU (16), `struct` i `vec<T, N>` w kernelach, własne strumienie (`cuda.stream`), wiele kart
-> i inne akceleratory.
+> **Stan:** działają kernele `@cuda` na kartach NVIDIA, `buffer<T>`, tensory (16), `cuda.launch`, `gpu.*`, strumienie,
+> wiele kart i wyjątki z karty. Planowane: `struct` i `vec<T, N>` w kernelach, akceleratory innych firm.
 
 **Funkcja `@cuda` nigdy nie liczy się na CPU.** Bez karty, sterownika albo kompilatora NVRTC (CUDA Toolkit)
 `buffer<T>(...)` i `cuda.launch(...)(...)` zgłaszają `CudaError`. Wywołanie kernela jak zwykłej funkcji to `TypeError`.
@@ -1556,23 +1565,51 @@ async fun main() {
 - `grid` (liczba bloków) i `block` (wątki w bloku, domyślnie 256) to liczba albo krotka do 3 liczb.
 - Pamięć bufora jest zwalniana razem z ostatnią referencją albo przez `free()`. Odczyt `C[0]` w pętli jest wolny,
   bo każdy raz kopiuje dane z karty; lepiej raz wywołać `to_list()`.
-- Dostępne są też `cuda.device_name()`, `cuda.device_count()`, `cuda.synchronize()` i `cuda.source(kernel)`
-  (wygenerowane źródło CUDA C++).
+- Zwolniona pamięć jest zachowywana do ponownego użycia (do 1 GB na kartę); `free()` oddaje ją od razu.
+- `cuda.memory()` zwraca `(wolne, wszystkie)` bajty karty, a `cuda.source(kernel)` wygenerowane źródło CUDA C++.
 
 ### 15.3 Kolejność i błędy
 
-`cuda.launch(...)(...)` zwraca `Task`. Kernele i kopiowania wykonują się w kolejności uruchomienia, więc następny
-kernel widzi wyniki poprzedniego także bez `await`.
+`cuda.launch(...)(...)` zwraca `Task`. Kernele jednego strumienia wykonują się w kolejności uruchomienia, więc następny
+kernel widzi wyniki poprzedniego także bez `await`. Bez `stream =` wszystkie trafiają do głównego strumienia karty.
+
+```axiom
+s = cuda.stream();                                          # albo cuda.stream(device = 1)
+t = cuda.launch(dlugi, grid = 64, stream = s)(A);           # liczy niezależnie od głównego strumienia
+with s { cuda.launch(k, grid = 4)(B); C = D * 2; }          # w bloku: kernele i działania na tensorach w s
+s.wait(inny);                                               # dalsze kernele w s czekają na to, co jest teraz w `inny`
+s.done(); s.synchronize();                                  # czy skończył; czekaj na koniec
+```
+
+Kernele z różnych strumieni, które używają tego samego bufora (i choć jeden go zmienia), same na siebie czekają w
+kolejności uruchomienia. Strumienie niczego więc nie psują, a przyspieszają tylko pracę na osobnych danych.
 
 Błąd w kernelu kończy jego wątek i wraca jako wyjątek z numerem wątku: `IndexError` (indeks poza buforem),
 `ZeroDivisionError`, `OverflowError` (np. wartość poza `i32`), `AssertionError` albo typ z `raise Typ("tekst")`.
-Zgłasza go `await`, a bez `await` najbliższy odczyt lub zapis bufora. Pozostałe wątki kończą pracę, więc bufory mogą
+Zgłasza go `await`, a bez `await` odczyt lub zapis bufora, który zależy od tego kernela, albo `cuda.synchronize()`. Pozostałe wątki kończą pracę, więc bufory mogą
 zawierać część wyników. `try` wewnątrz kernela nie działa.
 
-### 15.4 Ograniczenia kodu `@cuda`
+### 15.4 Wiele kart
 
-- Każdy parametr ma typ: liczba, `bool` albo `buffer<T>` (`T`: `f32`, `f64`, `i32`, `i64`, `u8`). Kernel niczego nie
-  zwraca, a bufory, które zmienia, oznacza `mut`. Nagłówek jest sprawdzany przed uruchomieniem programu, a treść
+```axiom
+a = buffer<f32>(dane, device = 1);        # albo device = "gpu:1"; tak samo tensor.zeros(8, device = "gpu:1")
+b = a.to(0);                              # kopia na karcie 0
+await cuda.launch(k, grid = 4)(a);        # działa na karcie, na której są dane
+cuda.set_device(1);                       # karta domyślna (`gpu` bez numeru)
+```
+
+Karta kernela wynika kolejno z `stream`, `device`, danych i karty domyślnej. Dane na innej karcie zgłaszają `CudaError`,
+nic nie jest kopiowane samo. Dostępne są `cuda.device_count()`, `cuda.device_name(i)`, `cuda.memory(i)`,
+`cuda.current_device()` i `cuda.synchronize(i)` (bez numeru: wszystkie karty).
+
+Zmienna środowiskowa `AXIOM_CUDA_VIRTUAL=2` udaje dwie karty na jednej: mają osobną pamięć i strumienie, więc program dla
+wielu kart można sprawdzić na laptopie. Szybciej od tego nie działa.
+
+### 15.5 Ograniczenia kodu `@cuda`
+
+- Każdy parametr ma typ: liczba, `bool`, `buffer<T>` (`T`: `f32`, `f64`, `i32`, `i64`, `u8`) albo `tensor<T, ?, ?>`
+  (1–4 wymiary; `m[i, j]`, `m.shape[0]`, `len(m)`). Parametr `buffer<T>` przyjmuje też tensor bez przerw w pamięci. Kernel niczego nie
+  zwraca, a dane, które zmienia, oznacza `mut`. Nagłówek jest sprawdzany przed uruchomieniem programu, a treść
   przy pierwszym `cuda.launch`.
 - W środku działa to, co w `@jit`: liczby, pętle, warunki, funkcje matematyczne i wywołania innych funkcji
   z typami. Nie działają teksty, listy, macierze, obiekty, `parallel for` i rekurencja.
@@ -1591,22 +1628,36 @@ zawierać część wyników. `try` wewnątrz kernela nie działa.
 
 ## 16. Tensory i bufory
 
-> **Stan:** działa dwuwymiarowy typ `Matrix` (f64) — patrz rozdział 23. Tensory n-wymiarowe,
-> typy elementów inne niż f64, widoki bez kopiowania, BLAS/LAPACK, GPU i DLPack: planowane.
+> **Stan:** tensory działają na CPU i na kartach NVIDIA. Planowane: DLPack, sprawdzanie kształtów przed uruchomieniem,
+> algebra liniowa inna niż mnożenie (rozkłady ma `Matrix`, rozdział 23).
 
 ```axiom
 a: tensor<f32, 1024, 1024> = tensor.zeros();
 b = tensor.rand<f32>(1024, 1024);
 c = a @ b;                                # mnożenie macierzowe
-d = c[0:10, :];                          # wycinek (widok, bez kopiowania)
-e = c.T + 1.0;                            # broadcasting jak w NumPy
-f = d.to(gpu);                            # transfer na urządzenie
+d = c[0:10, :];                           # wycinek (widok, bez kopiowania)
+e = c.T + 1.0;                            # rozszerzanie kształtu jak w NumPy
+f = d.to(gpu);                            # kopia na karcie; dalsze działania na f liczy karta
+print(f.sum(), f.max(axis = 0).to_list());
 ```
 
-- `tensor<T, ...>`: n-wymiarowa tablica z kształtem statycznym (`1024`), dynamicznym (`?`) lub
-  generycznym (`N`). Kształty statyczne są sprawdzane w czasie kompilacji.
-- `buffer<T>`: ciągły, płaski bufor (pamięć hosta, urządzenia lub zunifikowana).
-- Pełna zgodność z protokołem **DLPack**: wymiana bez kopiowania z NumPy, PyTorch i CuPy.
+- **Tworzenie:** `tensor([[1, 2], [3, 4]])`, `tensor.zeros`, `ones`, `full`, `empty`, `eye`, `arange`, `linspace`, `rand`,
+  `randn`, `from_buffer`; opcje `dtype = "f32"` (albo `<f32>`) i `device = gpu`. `tensor.seed(n)` ustala liczby losowe,
+  takie same na CPU i karcie.
+- **Typy elementów:** `f64` (domyślny dla liczb z kropką), `f32`, `i64`, `i32`, `u8`, `bool`; do 8 wymiarów. Wynik działania ma
+  szerszy z typów, a zwykła liczba nie poszerza `f32`. Wynik spoza zakresu `i32` i `u8` to `OverflowError`, `i64` się zawija.
+- **Działania:** `+ - * / // % ^ @`, porównania (dają maskę `bool`), `& | xor ~`, `abs`, `sqrt`, `exp`, `log`, `sin`…, `clip`,
+  `tensor.where`, `maximum`, `minimum`, `concat`, `stack`, `allclose`.
+- **Redukcje:** `sum`, `prod`, `mean`, `var`, `std`, `min`, `max`, `argmin`, `argmax`, `any`, `all` z `axis =` i `keepdims =`.
+- **Kształt i dane:** `shape`, `ndim`, `size`, `dtype`, `device`, `T`, `reshape`, `transpose`, `flatten`, `squeeze`, `unsqueeze`,
+  `astype`, `copy`, `to(cpu)`, `to(gpu)`, `item`, `to_list`, `to_matrix`, `buffer`.
+- **Widoki:** wycinek, `T` i `reshape` (gdy się da) dzielą dane z oryginałem, więc `t[0, :] = 5` zmienia `t`. `a += b` tworzy nowy tensor.
+- **Kształt w typie:** `tensor<f32, 3, ?>` (`?`: dowolny) jest sprawdzany w czasie wykonania, przy przypisaniu i przekazaniu
+  argumentu. Deklaracja bez wartości daje zera.
+- **Urządzenia:** działanie na tensorach z różnych urządzeń to `ValueError`; nic nie jest przenoszone ani liczone zastępczo na CPU.
+  Działania na karcie wracają od razu, a odczyt wyniku czeka na kartę. Maska `t[t > 0]` na karcie nie działa (jest `tensor.where`).
+- **Kod natywny:** `tensor<T, ?, ?>` może być parametrem funkcji `@jit` i kernela `@cuda` (1–4 wymiary), a funkcja `@parallel`
+  przyjmuje tensor na CPU.
 
 ---
 

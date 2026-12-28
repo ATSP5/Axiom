@@ -1,0 +1,104 @@
+# Strumienie i wiele kart. Karty wirtualne (AXIOM_CUDA_VIRTUAL=2, patrz run_tests.ps1) sprawdzają kod dla wielu kart
+# na jednej: mają osobne konteksty, pamięć i strumienie. Bez karty test nic nie liczy.
+@cuda
+fun dodaj(x: buffer<f32>, mut y: buffer<f32>, ile: int) {
+    i = gpu.global_id();
+    s = 0.0;
+    for k in range(ile) { s += 1.0; }
+    y[i] = x[i] + s;
+}
+@cuda
+fun zle(mut x: buffer<f32>) { x[gpu.global_id() + 100_000] = 1.0; }
+@cuda
+fun przekatna(mut m: tensor<f64, ?, ?>, v: tensor<f64, ?>) {
+    i = gpu.global_id();
+    if i < m.shape[0] { m[i, i] = v[i] + len(m) + m.size; }
+}
+@cuda
+fun pusty(n: int) { }
+
+fun blad(typ, f, tekst: str) {
+    try { f(); } except typ as e { assert(tekst in str(e), str(e)); return; }
+    assert(false, "brak wyjątku: " + tekst);
+}
+
+async fun strumienie() {
+    a = cuda.stream(); b = cuda.stream(device = 0);
+    assert(a.device == 0 and str(a) == "cuda.stream(device = 0)" and a.done());
+    x = buffer<f32>(256); y = buffer<f32>(256); z = buffer<f32>(256);
+    # różne strumienie, wspólny bufor: kolejność uruchomienia jest zachowana bez await
+    for k in range(20) {
+        cuda.launch(dodaj, grid = 1, stream = a)(x, y, 20_000);
+        cuda.launch(dodaj, grid = 1, stream = b)(y, z, 1);
+        cuda.launch(dodaj, grid = 1)(z, x, 1);
+    }
+    assert(x.to_list() == [20.0 * 20_002] * 256);
+    # bez wspólnych danych strumienie są niezależne: krótki kernel kończy się przed długim
+    dlugi = cuda.launch(dodaj, grid = 1, stream = a)(x, y, 20_000_000);
+    await cuda.launch(dodaj, grid = 1, stream = b)(x, z, 1);
+    assert(not dlugi.done() and not a.done() and b.done());
+    a.synchronize();
+    assert(a.done());
+    await dlugi;
+    b.wait(a);
+    t = none;
+    with b { cuda.launch(dodaj, grid = 1)(x, y, 1); t = tensor.ones(4, device = gpu) * 2; }
+    assert(t.sum() == 8 and y[0] == x[0] + 1);
+    # błąd w jednym strumieniu nie psuje drugiego, a widać go przy odczycie wyników, które od niego zależą
+    w = buffer<f32>(256);
+    zly = cuda.launch(zle, grid = 1, stream = a)(w);
+    cuda.launch(dodaj, grid = 1, stream = b)(w, z, 1);
+    assert(y[1] == x[1] + 1);
+    blad(IndexError, () => z.to_list(), "[kernel 'zle'");
+    cuda.launch(zle, grid = 1, stream = a)(w);
+    blad(IndexError, () => cuda.synchronize(), "[kernel 'zle'");
+    blad(TypeError, () => cuda.launch(pusty, grid = 1, stream = 3), "stream musi być strumieniem");
+    # tensory w kernelach
+    m = tensor.zeros(5, 5, device = gpu);
+    v = tensor.arange(10.0, device = gpu);
+    await cuda.launch(przekatna, grid = 1)(m, v[::2]);
+    assert(m.sum() == 20 + 5 * 30 and m[4, 4] == 38);
+    await cuda.launch(dodaj, grid = 1)(tensor.ones<f32>(256, device = gpu), y, 1);
+    assert(y[255] == 2);
+    blad(TypeError, () => cuda.launch(przekatna, grid = 1)(m.astype("f32"), v), "oczekiwano tensor<f64, ?, ?>, otrzymano tensor<f32, 5, 5>");
+    blad(TypeError, () => cuda.launch(przekatna, grid = 1)(m, tensor.ones(5)), "tensor jest na CPU");
+    blad(ValueError, () => cuda.launch(dodaj, grid = 1)(tensor.ones<f32>(512, device = gpu)[::2], y, 1), "nie leży w pamięci po kolei");
+    free, total = cuda.memory();
+    assert(0 < free <= total);
+    blad(CudaError, () => buffer<f32>(1, device = 99), "nie ma karty gpu:99");
+    blad(ValueError, () => tensor.ones(1, device = "tpu"), "nieznane urządzenie");
+    blad(ValueError, () => buffer<f32>(1, device = cpu), "nie na CPU");
+}
+
+async fun karty() {
+    n = cuda.device_count();
+    assert(len([cuda.device_name(i) for i in range(n)]) == n);
+    x = [buffer<f32>([float(i)] * 256, device = i) for i in range(n)];
+    y = [buffer<f32>(256, device = i) for i in range(n)];
+    # karta kernela wynika z buforów
+    for t in [cuda.launch(dodaj, grid = 1)(x[i], y[i], 1000) for i in range(n)] { await t; }
+    assert([b[0] for b in y] == [1000.0 + i for i in range(n)] and [b.device for b in y] == list(range(n)));
+    blad(CudaError, () => cuda.launch(dodaj, grid = 1)(x[0], y[1], 1), "dane są na karcie gpu:1, a kernel działa na gpu:0");
+    p = y[1].to(0);
+    assert(p.device == 0 and p.to_list() == y[1].to_list());
+    s = cuda.stream(device = 1);
+    await cuda.launch(dodaj, grid = 1, stream = s)(x[1], y[1], 5);
+    assert(y[1][0] == 6);
+    a = tensor.arange(6, device = "gpu:1").reshape(2, 3);
+    assert(a.device == "gpu:1" and (a * 2).device == "gpu:1" and (a.T.to("gpu:0") + 1).to_list() == [[1, 4], [2, 5], [3, 6]]);
+    blad(ValueError, () => a + a.to(0), "różnych urządzeniach (gpu:1 i gpu:0)");
+    cuda.set_device(1);
+    assert(cuda.current_device() == 1 and buffer<f32>(1).device == 1 and tensor.ones(1, device = gpu).device == "gpu:1");
+    await cuda.launch(pusty, grid = 1)(1);
+    await cuda.launch(pusty, grid = 1, device = 0)(1);
+    cuda.set_device(0);
+    cuda.synchronize(1); cuda.synchronize();
+}
+
+fun gotowe() {          # karta, sterownik i kompilator NVRTC
+    if not cuda.is_available() { return false; }
+    try { cuda.launch(pusty, grid = 1)(1); cuda.synchronize(); } except CudaError as e { return "NVRTC" not in str(e); }
+    return true;
+}
+if gotowe() { await strumienie(); if cuda.device_count() > 1 { await karty(); } }
+print("strumienie: ok");

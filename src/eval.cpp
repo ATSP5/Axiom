@@ -174,14 +174,17 @@ AX_NOINLINE static void warnXor(Interp& I) {
 }
 
 // Małe osobne funkcje zamiast jednej dużej: krótsze ramki stosu przy głęboko zagnieżdżonych wyrażeniach.
+// Wartość podwyrażenia; błąd od razu wraca do wywołującego.
+#define EV(var, node) Value var = evalE(node, env); if (var.isErr()) return var
+
 AX_NOINLINE Value Interp::evalBinary(Node* e, const EnvRef& env) {
     Value ta, tb, r;
     const Value* a = peek(*this, e->a, env);
-    if (!a) { ta = eval(e->a, env); a = &ta; }
+    if (!a) { ta = evalE(e->a, env); if (ta.isErr()) return ta; a = &ta; }
     const Value* b = peek(*this, e->b, env);
     if (!b) {
         if (a != &ta) { ta = *a; a = &ta; }      // obliczenie b może zmienić zmienną
-        tb = eval(e->b, env);
+        tb = evalE(e->b, env); if (tb.isErr()) return tb;
         b = &tb;
     }
     if (!e->flag2 && arithFast(e->op, *a, *b, r)) return r;
@@ -189,7 +192,7 @@ AX_NOINLINE Value Interp::evalBinary(Node* e, const EnvRef& env) {
     if (a != &ta) ta = *a;
     if (b != &tb) tb = *b;
     if (e->flag2 && ta.isInt() && tb.isInt()) warnXor(*this);
-    return binop(e->op, ta, tb);
+    return binopE(e->op, ta, tb);
 }
 
 AX_NOINLINE Value Interp::evalCompare(Node* e, const EnvRef& env) {
@@ -197,34 +200,42 @@ AX_NOINLINE Value Interp::evalCompare(Node* e, const EnvRef& env) {
     // pojedyncze porównanie: wynik binop (dla macierzy: maska logiczna)
     Value ta, tb, r;
     const Value* a = peek(*this, e->list[0], env);
-    if (!a) { ta = eval(e->list[0], env); a = &ta; }
+    if (!a) { ta = evalE(e->list[0], env); if (ta.isErr()) return ta; a = &ta; }
     const Value* b = peek(*this, e->list[1], env);
     if (!b) {
         if (a != &ta) { ta = *a; a = &ta; }
-        tb = eval(e->list[1], env);
+        tb = evalE(e->list[1], env); if (tb.isErr()) return tb;
         b = &tb;
     }
     if (arithFast(e->names[0], *a, *b, r)) return r;
     curLine = e->line;
     if (a != &ta) ta = *a;
     if (b != &tb) tb = *b;
-    r = binop(e->names[0], ta, tb);
-    return r.isBool() || isKind(r, Kind::Matrix) ? r : Value::boolean(truthy(r));
+    r = binopE(e->names[0], ta, tb);
+    if (r.isErr()) return r;
+    return r.isBool() || isKind(r, Kind::Matrix) || isTensor(r) ? r : Value::boolean(truthy(r));
 }
 
 AX_NOINLINE Value Interp::evalAttr(Node* e, const EnvRef& env) {
     if (const Value* v = peekField(*this, e, env)) return *v;
     Value t;
     const Value* o = peek(*this, e->a, env);
-    if (!o) { t = eval(e->a, env); o = &t; }
+    if (!o) { t = evalE(e->a, env); if (t.isErr()) return t; o = &t; }
     if (isKind(*o, Kind::Instance)) {
         auto* inst = as<InstanceObj>(*o);
-        if (!inst->cls->anyAccess) if (Value* f = inst->field(e->name)) return *f;
+        if (!inst->cls->anyAccess) {
+            if (Value* f = inst->field(e->name)) return *f;
+            const Value* m = inst->cls->lookup(e->name);
+            if (m && isKind(*m, Kind::Property)) {
+                curLine = e->line;
+                return propertyGetE(*m, *o);
+            }
+        }
     }
     if (e->flag && o->isNone()) return Value();
     if (o != &t) t = *o;
     curLine = e->line;
-    return getAttr(t, e->name);
+    return getAttrE(t, e->name);
 }
 
 AX_NOINLINE Value Interp::evalIndex(Node* e, const EnvRef& env) {
@@ -232,11 +243,11 @@ AX_NOINLINE Value Interp::evalIndex(Node* e, const EnvRef& env) {
     if (e->list.size() != 1 || e->list[0]->k == NK::Slice) return evalSlow(e, env);
     Value to, tk;
     const Value* o = peek(*this, e->a, env);
-    if (!o) { to = eval(e->a, env); o = &to; }
+    if (!o) { to = evalE(e->a, env); if (to.isErr()) return to; o = &to; }
     const Value* k = peek(*this, e->list[0], env);
     if (!k) {
         if (o != &to) { to = *o; o = &to; }
-        tk = eval(e->list[0], env);
+        tk = evalE(e->list[0], env); if (tk.isErr()) return tk;
         k = &tk;
     }
     if (k->isInt() && o->isObj()) {
@@ -250,13 +261,13 @@ AX_NOINLINE Value Interp::evalIndex(Node* e, const EnvRef& env) {
     if (o != &to) to = *o;
     if (k != &tk) tk = *k;
     curLine = e->line;
-    return getItem(to, tk);
+    return getItemE(to, tk);
 }
 
 AX_NOINLINE Value Interp::evalLogic(Node* e, const EnvRef& env) {
-    if (e->k == NK::Not) return Value::boolean(!truthy(eval(e->a, env)));
+    if (e->k == NK::Not) { Value v = evalE(e->a, env); return v.isErr() ? v : Value::boolean(!truthy(v)); }
     if (e->k == NK::Unary) {
-        Value v = eval(e->a, env);
+        Value v = evalE(e->a, env); if (v.isErr()) return v;
         if (e->op == OP_NEG) {
             if (v.isFloat()) return Value::flt(-v.f);
             if (v.isInt() && v.i != INT64_MIN) return Value::integer(-v.i);
@@ -264,12 +275,12 @@ AX_NOINLINE Value Interp::evalLogic(Node* e, const EnvRef& env) {
         curLine = e->line;
         return unop(e->op, v);
     }
-    Value a = eval(e->a, env);
+    Value a = evalE(e->a, env); if (a.isErr()) return a;
     if (truthy(a) == (e->k == NK::Or)) return a;
-    return eval(e->b, env);
+    return evalE(e->b, env);
 }
 
-Value Interp::eval(Node* e, const EnvRef& env) {
+Value Interp::evalE(Node* e, const EnvRef& env) {
     switch (e->k) {
         case NK::Int: case NK::Float: case NK::Str:
             if (e->cval) return *static_cast<const Value*>(e->cval);
@@ -322,7 +333,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             std::string out;
             for (Node* part : e->list) {
                 if (part->k == NK::Str) { out += part->s; continue; }
-                Value v = eval(part->a, env);
+                Value v = evalE(part->a, env); if (v.isErr()) return v;
                 if (part->op == 'r' || part->op == 'a') out += format(mkStr(repr(v)), part->s);
                 else if (part->op == 's') out += format(mkStr(str(v)), part->s);
                 else out += format(v, part->s);
@@ -333,7 +344,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             auto t = makeObj<TupleObj>();
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { auto v = toVector(eval(x->a, env)); t->items.insert(t->items.end(), v.begin(), v.end()); }
-                else t->items.push_back(eval(x, env));
+                else { EV(v, x); t->items.push_back(std::move(v)); }
             }
             if (!e->names.empty() && e->names.size() == t->items.size()) t->names = e->names;
             return Value::obj(t);
@@ -343,7 +354,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             l->items.reserve(e->list.size());
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { auto v = toVector(eval(x->a, env)); l->items.insert(l->items.end(), v.begin(), v.end()); }
-                else l->items.push_back(eval(x, env));
+                else { EV(v, x); l->items.push_back(std::move(v)); }
             }
             return Value::obj(l);
         }
@@ -351,14 +362,15 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             auto d = makeObj<DictObj>();
             for (size_t i = 0; i < e->list.size(); i++) {
                 if (!e->list[i]) {
-                    Value src = eval(e->list2[i], env);
+                    Value src = evalE(e->list2[i], env); if (src.isErr()) return src;
                     if (!isKind(src, Kind::Dict)) raise("TypeError", "'**' w słowniku wymaga słownika");
                     as<DictObj>(src)->each([&](const Value& k, const Value& v) { d->set(k, v); });
                     continue;
                 }
-                Value k = eval(e->list[i], env);
+                Value k = evalE(e->list[i], env); if (k.isErr()) return k;
                 hashValue(k);
-                d->set(k, eval(e->list2[i], env));
+                EV(v, e->list2[i]);
+                d->set(k, v);
             }
             return Value::obj(d);
         }
@@ -366,7 +378,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             auto s = makeObj<SetObj>();
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { for (auto& v : toVector(eval(x->a, env))) { hashValue(v); s->d.set(v, Value()); } }
-                else { Value v = eval(x, env); hashValue(v); s->d.set(v, Value()); }
+                else { Value v = evalE(x, env); if (v.isErr()) return v; hashValue(v); s->d.set(v, Value()); }
             }
             return Value::obj(s);
         }
@@ -386,7 +398,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             return Value::obj(d);
         }
         case NK::Index: {
-            Value obj = eval(e->a, env);
+            Value obj = evalE(e->a, env); if (obj.isErr()) return obj;
             if (e->list.size() == 1) {      // wycinek (zwykły indeks obsługuje eval)
                 Node* k = e->list[0];
                 Value lo = k->a ? eval(k->a, env) : Value();
@@ -408,35 +420,38 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
                 keys.push_back(eval(k, env));
             }
             curLine = e->line;
-            return getItem(obj, mkTuple(keys));
+            return getItemE(obj, mkTuple(keys));
         }
         case NK::Compare: {               // łańcuch a < b < c
-            Value left = eval(e->list[0], env);
+            Value left = evalE(e->list[0], env); if (left.isErr()) return left;
             for (size_t i = 0; i < e->names.size(); i++) {
-                Value right = eval(e->list[i + 1], env);
+                Value right = evalE(e->list[i + 1], env); if (right.isErr()) return right;
                 curLine = e->line;
                 if (!truthy(binop(e->names[i], left, right))) return Value::boolean(false);
                 left = right;
             }
             return Value::boolean(true);
         }
-        case NK::Coalesce: { Value a = eval(e->a, env); return a.isNone() ? eval(e->b, env) : a; }
-        case NK::Ternary: return truthy(eval(e->b, env)) ? eval(e->a, env) : eval(e->c, env);
+        case NK::Coalesce: { Value a = evalE(e->a, env); if (a.isErr()) return a; return a.isNone() ? evalE(e->b, env) : a; }
+        case NK::Ternary: { EV(c, e->b); return evalE(truthy(c) ? e->a : e->c, env); }
         case NK::Lambda: return Value::obj(makeObj<FunctionObj>(e->fn, env));
         case NK::IfExpr: {
-            for (size_t i = 0; i < e->list.size(); i++) if (truthy(eval(e->list[i], env))) return blockValue(e->list2[i], env);
-            return blockValue(e->c, env);
+            for (size_t i = 0; i < e->list.size(); i++) { EV(c, e->list[i]); if (truthy(c)) return blockValueE(e->list2[i], env); }
+            return blockValueE(e->c, env);
         }
         case NK::MatchExpr: {
             Sig sg = Sig::None;
-            Value v = execMatch(e, env, true, &sg);
+            Value v = execMatchE(e, env, true, &sg);
+            if (v.isErr()) return v;
             if (sg != Sig::None) throw ControlSignal{sg};
             return v;
         }
-        case NK::DoBlock: return blockValue(e->a, env);
+        case NK::DoBlock: return blockValueE(e->a, env);
         case NK::Range: {
-            Value a = eval(e->a, env), b = eval(e->b, env);
-            Value st = e->c ? eval(e->c, env) : Value::integer(1);
+            EV(a, e->a);
+            EV(b, e->b);
+            Value st = e->c ? evalE(e->c, env) : Value::integer(1);
+            if (st.isErr()) return st;
             if ((a.isFloat() || b.isFloat() || st.isFloat()) && a.isNum() && b.isNum() && st.isNum()) {
                 // zakres zmiennoprzecinkowy (jak dwukropek w MATLAB: 0:0.25:1) — liczba elementów liczona
                 // z tolerancją błędu zaokrągleń, elementy jako start + k * krok (bez kumulacji błędu)
@@ -471,7 +486,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             return Value::obj(makeObj<RangeObj>(lo, hi, step));
         }
         case NK::Await: {
-            Value v = eval(e->a, env);
+            Value v = evalE(e->a, env); if (v.isErr()) return v;
             return schedAwait(*this, v);
         }
         case NK::Spawn: {
@@ -481,7 +496,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             return schedSpawn(*this, [this, body, senv]() { return eval(body, senv); }, nm);
         }
         case NK::Walrus: {
-            Value v = eval(e->a, env);
+            Value v = evalE(e->a, env); if (v.isErr()) return v;
             assignName(e->name, v, env);
             return v;
         }
@@ -496,11 +511,13 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
                 return s;
             };
             if (e->flag) {   // yield from
-                Value src = eval(e->a, env);
+                Value src = evalE(e->a, env); if (src.isErr()) return src;
                 iterate(src, [&](const Value& x) { emit(x); return true; });
                 return Value();
             }
-            return emit(e->a ? eval(e->a, env) : Value());
+            if (!e->a) return emit(Value());
+            EV(yv, e->a);
+            return emit(yv);
         }
         case NK::Query: return evalQueryExpr(e, env);
         case NK::Move: {               // zmienna oddaje wartość; dalsze użycie wyklucza kontrola własności
@@ -510,7 +527,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
                     v->v = Value();
                     return out;
                 }
-            return eval(e->a, env);
+            return evalE(e->a, env);
         }
         case NK::Starred: raise("SyntaxError", "wyrażenie '*' w niedozwolonym miejscu");
         default:

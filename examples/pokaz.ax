@@ -1,6 +1,6 @@
 ## Pokaz składni Axiom: bloki wyznaczają { }, instrukcje kończy ';', wcięcia nie mają znaczenia.
-## Ten plik pokazuje CAŁĄ specyfikację. Składnia przechodzi `axiom check`, ale do uruchomienia
-## w całości potrzebuje tensorów i GPU (etap 5). Dla etapu 1 zobacz: hello.ax, linq.ax, klasy.ax.
+## Przegląd całego języka w jednym pliku. Część GPU działa z kartą NVIDIA; bez niej program ją pomija.
+## Prostsze przykłady na początek: hello.ax, klasy.ax, linq.ax.
 
 import math;
 from kolekcje import Kolejka;
@@ -127,17 +127,28 @@ extern "C" from "libm" {
 
 # ---------- punkt wejścia ----------
 async fun(i32) main(args: list[str]) needs ffi {
-    dane = tensor.rand<f32>(N);
+    print(calculate(b, 2.0), [klasyfikuj(v) for v in [0, -7, 2.5, [1, 2], "x"]]);
 
-    A = tensor.rand<f32>(N).to(gpu);
-    B = tensor.rand<f32>(N).to(gpu);
-    C = tensor.empty<f32>(N, device = gpu);
+    dane = tensor.ones<f32>(N) * 0.5;
+    cpu_task = spawn suma_kwadratow(podwoj(dane));
 
-    cpu_task = spawn suma_kwadratow(dane);
-    gpu_task = cuda.launch(dodaj_wektory, grid = N / 256, block = 256)(A, B, C, N);
-
+    if cuda.is_available() {
+        A = tensor.rand<f32>(N).to(gpu);            # kopia z CPU na kartę
+        B = tensor.rand<f32>(N, device = gpu);      # utworzony od razu na karcie
+        C = tensor.empty<f32>(N, device = gpu);
+        gpu_task = cuda.launch(dodaj_wektory, grid = N / 256, block = 256)(A, B, C, N);
+        await gpu_task;                             # CPU nie jest blokowane w czasie pracy karty
+        print("C == A + B na karcie:", (C == A + B).all());
+    } else {
+        print("Brak karty NVIDIA: pomijam kernel @cuda.");
+    }
     print(f"suma kwadratów = {await cpu_task}");
-    await gpu_task;
+
+    statystyki([Osoba("Anna", "Kraków", 31), Osoba("Karol", "Kraków", 40), Osoba("Ewa", "Gdańsk", 17), Osoba("Kasia", "Gdańsk", 28)]);
+
+    kolejka = Kolejka();
+    for x in [3, 1, 2] { kolejka.push(x); }
+    print("pierwszy w kolejce:", kolejka.pop(), "| przesunięcie:", Punkt3(1.0, 2.0, 3.0), "| pi:", round(math.pi, 3));
 
     try {
         match dziel(1.0, 0.0) {

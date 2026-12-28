@@ -119,6 +119,7 @@ AX_INLINE bool plainFunction(FunctionObj* f) { return isSimple(f->decl) && f->ov
 // Wywołanie z samymi zwykłymi argumentami (bez nazw, * i **).
 bool computePlainArgs(Node* call);
 AX_INLINE bool plainArgs(Node* call) { return call->mark == 0 ? computePlainArgs(call) : call->mark == 1; }
+bool genSupported(FuncDecl* d);      // gen.cpp
 bool computeHasDefer(Node* blk);
 AX_INLINE bool hasDefer(Node* blk) { return blk->mark == 0 ? computeHasDefer(blk) : blk->mark == 2; }
 

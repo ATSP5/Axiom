@@ -27,7 +27,7 @@ Value Interp::evalQueryExpr(Node* qn, const EnvRef& env) {
         Node tmp(NK::Call, qn->line, qn->col);
         tmp.list = qn->list2;
         Args a;
-        buildArgs(&tmp, env, a);
+        if (!buildArgsE(&tmp, env, a)) throwPending();
         tmp.list.clear();
         if (!a.pos.empty()) raise("TypeError", "parallel(...) przyjmuje tylko argumenty nazwane");
         for (auto& kv : a.kw) {

@@ -3,7 +3,7 @@
 Interpreter drzewa składni w C++20 (`bin/axiom.exe`) z narzędziami (testy, formatter, dokumentacja,
 konwerter z Pythona i MATLAB-a, linter, profiler, menedżer pakietów, serwer języka, debugger). Typowane
 funkcje `@jit` / `@aot` / `@parallel` są kompilowane do kodu natywnego przez systemowy kompilator C++.
-JIT całych programów (LLVM) i tensory są planowane.
+JIT całych programów (LLVM) jest planowany.
 
 ## Budowanie i uruchamianie
 
@@ -37,7 +37,9 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/numeric.cpp`, `src/numeric2.cpp` | Rozkłady, wartości własne, FFT, równania różniczkowe, optymalizacja, całkowanie, statystyka |
 | `src/plot.cpp` | Moduł `wykres` (`pyplot`): wykresy SVG / HTML |
 | `src/jit.cpp` | `@jit` / `@aot` / `@inline` / `@parallel`: tłumaczenie na C++ i kompilacja do `.axcache/` |
-| `src/cuda.*` | Kernele `@cuda`: sterownik NVIDIA i NVRTC (ładowane przy pierwszym użyciu), `buffer<T>`, `cuda.launch`, błędy z karty; tłumaczenie na CUDA C++ robi `src/jit.cpp` |
+| `src/cuda.*` | Kernele `@cuda`: sterownik NVIDIA i NVRTC (ładowane przy pierwszym użyciu), `buffer<T>`, `cuda.launch`, strumienie, wiele kart, błędy z karty; tłumaczenie na CUDA C++ robi `src/jit.cpp` |
+| `src/tensor.cpp` | Typ `tensor`: widoki, działania, redukcje i mnożenie na CPU (wiele rdzeni) i na karcie (generowane kernele) |
+| `src/gen.cpp` | Generatory wykonywane bez osobnego włókna |
 | `src/sched.cpp`, `src/coro.*` | Planista zadań na włóknach, kanały, blokady |
 | `src/ffi.cpp` | Wywołania bibliotek C |
 | `src/bigint.cpp` | `int` dowolnej precyzji |
@@ -86,7 +88,8 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 - FFI do C: `extern "C" from "..."`, `import c "..."`, moduł `ffi`.
 - Kompilacja funkcji `@jit` / `@aot` / `@parallel` (rozdział 12 specyfikacji); `jit_status(f)` podaje wynik.
 - **Kernele `@cuda`** na kartach NVIDIA (rozdział 15 specyfikacji): `buffer<T>`, `cuda.launch`, atomiki, pamięć
-  współdzielona, wyjątki z karty.
+  współdzielona, strumienie, wiele kart, wyjątki z karty.
+- **Tensory** n-wymiarowe na CPU i na karcie (rozdział 16), także jako parametry `@jit` i `@cuda`.
 - Narzędzia: `axiom test` (JUnit, pokrycie kodu), `fmt`, `lint`, `prof`, `doc`, `migrate`, `build`, `lsp`, `dap`,
   pakiety (`new`, `add`, `install`, `update`), komunikaty EN.
 - **Kontrola przed uruchomieniem** (spec 8.2–8.3): tryby parametrów `mut` / `move`, wyrażenie `move x`, klauzula
@@ -98,7 +101,7 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 
 | Obszar | Zachowanie dziś | Docelowo |
 |---|---|---|
-| Wykonanie | Interpreter AST: w 10 programach z `bench/` średnio ok. 1,2 czasu CPythona 3.14 (od 0,55 w pętli zmiennoprzecinkowej do 1,6–2,1 dla obiektów i wywołań). Generatory i właściwości są 3–4 razy wolniejsze niż w CPythonie, a wyjątki kilkadziesiąt razy (kilka µs za zgłoszenie) | Bytecode + VM, JIT całych programów (LLVM ORC) |
+| Wykonanie | Interpreter AST: w 10 programach z `bench/` średnio ok. 1,2 czasu CPythona 3.14 (od 0,55 w pętli zmiennoprzecinkowej do 1,6–2,1 dla obiektów i wywołań). Generatory zajmują ok. 1,2 czasu CPythona, właściwości z kodem 1,5–2, a wyjątki ok. 2–2,5 (ok. 0,25 µs za zgłoszenie) | Bytecode + VM, JIT całych programów (LLVM ORC) |
 | `@jit`, `@aot`, `@parallel` | Tylko typowany podzbiór (`bool`, `int`, `float`, `Matrix`, `List<f64>`, `List<int>`); wymagany kompilator C++. `@jit` poza podzbiorem wraca do interpretera, `@aot` i `@jit(strict = true)` zgłaszają błąd | Pełny język, bez zewnętrznego kompilatora |
 | `@layout`, `@export` | Akceptowane, bez wpływu na wykonanie | Układ pamięci i biblioteki dla C |
 | `parallel for`, `parallel from`, `.par()` | W interpreterze wykonywane sekwencyjnie; `parallel for` w funkcjach `@jit` używa wielu rdzeni | Wiele rdzeni także w kodzie interpretowanym |
@@ -106,12 +109,12 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | Błędy typów i dostępu | Zgłaszane w czasie wykonania (`TypeError`, `AttributeError`) | W czasie kompilacji |
 | Generyki | Specjalizacja i kontrola typów w czasie wykonania | Monomorfizacja |
 | FFI | Tylko C ABI | C++, C#, most do Pythona |
-| `tensor`, `cuda.stream` | Wywołanie funkcji zgłasza `NotImplementedError` | Tensory, własne strumienie |
-| `@cuda` | Tylko karty NVIDIA (pierwsza widoczna), typowany podzbiór jak w `@jit` z `buffer<T>` zamiast list i macierzy; potrzebny CUDA Toolkit (NVRTC). Sprawdzone na jednej karcie (RTX 5070, Windows); CI nie ma GPU i sprawdza tylko tłumaczenie | `struct` i `vec<T, N>` w kernelach, wiele kart, inne akceleratory |
+| `tensor` | Kształty sprawdzane w czasie wykonania; bez DLPack; maska jako indeks działa tylko na CPU; funkcje `@parallel` liczą tylko na CPU | Sprawdzanie kształtów przed uruchomieniem, DLPack |
+| `@cuda` | Tylko karty NVIDIA, typowany podzbiór jak w `@jit` z `buffer<T>` i `tensor<T, ?>` zamiast list i macierzy; potrzebny CUDA Toolkit (NVRTC). Sprawdzone na jednej karcie (RTX 5070, Windows); obsługa wielu kart sprawdzona tylko na kartach wirtualnych (`AXIOM_CUDA_VIRTUAL`). CI nie ma GPU i sprawdza tylko tłumaczenie | `struct` i `vec<T, N>` w kernelach, inne akceleratory |
 | `axiom build` z `@cuda` | Program zawiera źródło, a nie skompilowany kernel: bez `.axcache` potrzebuje NVRTC | Kernele w programie |
-| Własność | Kontrola lokalna w funkcji: nie widać zmian przez alias ukryty w polu lub kolekcji ani zapisania pożyczonego obiektu w polu | Analiza między funkcjami |
+| Własność | Śledzi aliasy w polach, kolekcjach i wynikach funkcji Axiom; nie widzi zmian przez obiekty nieznanego pochodzenia, a niepewnych przypadków nie zgłasza | Pełna kontrola statyczna |
 | `needs` | Metody obiektów o nieznanym typie sprawdzane dopiero w czasie działania (`NeedsError`); konsola, czas i liczby losowe nie są śledzone | Pełna kontrola statyczna |
-| Macierze | 2D (f64 i zespolone), własne algorytmy bez BLAS/LAPACK; `eig` tylko dla symetrycznych (`eigvals` dla dowolnych) | Tensory, typy elementów, BLAS/LAPACK, GPU |
+| Macierze | 2D (f64 i zespolone), własne algorytmy bez BLAS/LAPACK; `eig` tylko dla symetrycznych (`eigvals` dla dowolnych) | BLAS/LAPACK |
 | Wykresy | 2D do SVG/HTML | 3D, okno interaktywne, PNG/PDF |
 | `import py "…"`, `bytearray`, właściwości statyczne | Niedostępne | Planowane |
 | Pamięć | Zliczanie referencji (cykle referencji nie są zwalniane) | RC + wykrywanie cykli |

@@ -1,0 +1,65 @@
+# Wyjątki i generatory: ścieżki, na których błąd jest zwracany jako wartość albo rzucany z kodu natywnego.
+fun rzuc(x) { raise ValueError(f"v{x}"); }
+fun gleboko(n) { if n == 0 { rzuc(n); } return gleboko(n - 1); }
+fun zlap(f) { try { return ("ok", f()); } except Exception as e { return (type(e).__name__, str(e)); } finally { slad.append("f"); } }
+import time;
+slad = [];
+
+# źródła błędu
+print(zlap(() => gleboko(4)), zlap(() => ({"a": 1})["b"]), zlap(() => [1][5]), zlap(() => 1 / 0), zlap(() => 1.5 % 0));
+print(zlap(() => int("zz")), zlap(() => "a".brak), zlap(() => brak_zmiennej), zlap(() => [rzuc(i) for i in [7]]), len(slad));
+print(zlap(() => sorted([3, 1], key = (x) => rzuc(x))), zlap(() => [1, 2].select((x) => rzuc(x)).to_list()));
+
+# finally, else, ponowne zgłoszenie, przyczyna
+fun f1() { try { return 1; } finally { slad.append("fin"); } }
+fun f2() { for i in range(3) { try { if i == 1 { continue; } if i == 2 { break; } rzuc(i); } except ValueError { slad.append(i); } else { slad.append("else"); } finally { slad.append("x"); } } return slad[-6:]; }
+fun f3() { try { try { rzuc(3); } except KeyError { print("nie tu"); } } except ValueError as e { return str(e); } }
+fun f4() { try { try { rzuc(4); } except ValueError as e { raise KeyError("k") from e; } } except KeyError as e { return str(e.__cause__); } }
+fun f5() { try { try { rzuc(5); } except ValueError { raise; } } except Exception as e { return str(e); } }
+fun f6() { try { rzuc(6); } finally { return "zastąpiony"; } }
+fun f7() { try { try { rzuc(7); } finally { rzuc(77); } } except ValueError as e { return str(e); } }
+fun f8() { defer slad.append("defer"); rzuc(8); }
+fun f9() { x = if true { rzuc(9); 1 } else { 2 }; return x; }
+print(f1(), f2(), f3(), f4(), f5(), f6(), f7(), zlap(f8), slad[-2:], zlap(f9));
+fun wartosc(x) { try { return rzuc(x); } except ValueError { return do { return x * 2; }; } }
+print(wartosc(21));
+
+# menedżer kontekstu, konstruktor, właściwości, operatory
+class K { met __enter__() { return this; } met __exit__(t, w, s) { slad.append(str(w)); return t == ValueError; } }
+class Z { x: int = 0; con(x) { if x < 0 { rzuc(x); } this.x = x; }
+    prop p: int { get { if x == 0 { rzuc("get"); } return x; } set { if value > 9 { rzuc("set"); } x = value; } }
+    met __add__(o) { return rzuc("add"); } }
+fun ust(mut z, v) { z.p = v; return z.p; }
+fun kon() { with K() { rzuc("w"); } return slad[-1]; }
+print(kon(), zlap(() => Z(-1)), zlap(() => Z(0).p), ust(Z(1), 5), zlap(() => ust(Z(1), 10)), zlap(() => Z(1) + 2));
+try { raise ExceptionGroup("g", [ValueError("a"), KeyError("b")]); } except* ValueError as g { print(len(g.exceptions)); } except* KeyError { print("klucz"); }
+
+# generatory bez włókna i z włóknem dają to samo
+fun a(n) { i = 0; while true { i += 1; if i % 2 == 0 { continue; } if i > n { break; } yield i; } else { yield -1; } for k in "xy" { yield k; } else { yield "koniec"; } }
+fun b(n) { try { i = 0; while true { i += 1; if i % 2 == 0 { continue; } if i > n { break; } yield i; } else { yield -1; } for k in "xy" { yield k; } else { yield "koniec"; } } finally { slad.append("b"); } }
+print(list(a(7)), list(a(7)) == list(b(7)));
+fun suma() { s = 0; while true { x = yield s; if x is none { return; } s += x; } }
+g = suma(); next(g); print(g.send(3), g.send(4), next(g, "brak"), next(g, "brak"));
+fun drzewo(n) { if n > 0 { yield from drzewo(n - 1); yield n; yield from [n * 10]; } }
+print(list(drzewo(3)), sum(drzewo(4)));
+fun lambdy() { for i in range(3) { yield () => i; } }
+print([f() for f in list(lambdy())]);
+fun psuj() { yield 1; rzuc("gen"); yield 2; }
+fun zbierz(g) { r = []; try { for x in g { r.append(x); } } except ValueError as e { r.append(str(e)); } return r; }
+fun psuj_pusty() { if false { yield 1; } }
+print(zbierz(psuj()), zlap(() => next(psuj_pusty())), zlap(() => list(psuj())));
+class Lista { n: int; met __iter__() { for i in range(n) { yield i * n; } } }
+print(list(Lista(4)), [x for x in Lista(3)], (x * 2 for x in a(5)));
+fun para() { for (i, x) in enumerate(["p", "q"]) { yield i; yield x; } for k in dict(z = 1) { yield k; } }
+print(list(para()));
+fun etykiety() { zewn: for i in range(3) { for j in range(3) { if j == 1 { continue zewn; } if i == 2 { break zewn; } yield (i, j); } } }
+print(list(etykiety()));
+fun nieskonczony() { i = 0; while true { yield i; i += 1; } }
+for x in nieskonczony() { if x > 2 { break; } }
+fun nieskonczony_k(k) { for x in nieskonczony() { if x >= k { return; } yield x; } }
+print([list(nieskonczony_k(k)) for k in range(3)]);
+fun wolny(n) { for i in range(n) { time.sleep(0.001); yield i; } }
+async fun odbierz(n) { return sum(wolny(n)); }
+print(await gather(odbierz(3), odbierz(4)));
+fun rek(n) { return rek(n + 1); }
+print(zlap(() => rek(0))[0]);

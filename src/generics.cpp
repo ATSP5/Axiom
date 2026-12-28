@@ -183,7 +183,7 @@ Value Interp::checkElem(const TagRef& tag, const Value& v, const char* what) {
 static Value typedCollectionCtor(Interp& I, Value self, Args& a) {
     auto* spec = as<ClassObj>(self);
     ClassObj* base = spec->genericBase;
-    Value v = base->ctor(I, Value(), a);
+    Value v = I.hard(base->ctor(I, Value(), a));
     auto& b = spec->typeBindings;
     if (isKind(v, Kind::List)) {
         auto* l = as<ListObj>(v);
@@ -229,6 +229,10 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
         b->data = mkStr(shown);
         return Value::obj(b);
     }
+    // tensor<f32>(dane), tensor.rand<f32>(100)
+    if (binds.size() == 1 && ((isKind(target, Kind::Class) && as<ClassObj>(target)->name == "tensor" && as<ClassObj>(target)->ctor) ||
+                              (isKind(target, Kind::Builtin) && as<BuiltinObj>(target)->name.compare(0, 7, "tensor.") == 0)))
+        return tensorSpecialize(*this, target, shown);
     struct { size_t n; size_t size() const { return n; } } targs{binds.size()};
     auto arityError = [&](const std::string& what, size_t want) {
         raise("TypeError", what + " oczekuje " + std::to_string(want) + (want == 1 ? " argumentu" : " argumentów") +

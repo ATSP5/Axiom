@@ -1,0 +1,60 @@
+## Generatory, wyjątki i właściwości.
+
+# ---------- generatory: wartości powstają dopiero, gdy ktoś o nie poprosi ----------
+fun fibonacci() {
+    a, b = 0, 1;
+    while true { yield a; a, b = b, a + b; }
+}
+fun pierwsze(zrodlo, n: int) {
+    for x in zrodlo { if n == 0 { return; } yield x; n -= 1; }
+}
+print(list(pierwsze(fibonacci(), 12)));
+
+# potok: odczyt wierszy -> liczby -> średnia krocząca; w pamięci jest naraz tylko okno
+fun wiersze() { yield from ["10", "12", "oops", "11", "15", "14"]; }
+fun liczby(zrodlo) {
+    for nr, w in enumerate(zrodlo) {
+        try { yield float(w); } except ValueError { print(f"  pomijam wiersz {nr + 1}: {w!r}"); }
+    }
+}
+fun srednia(zrodlo, okno: int) {
+    ostatnie = [];
+    for x in zrodlo {
+        ostatnie.append(x);
+        if len(ostatnie) > okno { ostatnie.pop(0); }
+        if len(ostatnie) == okno { yield sum(ostatnie) / okno; }
+    }
+}
+print([round(x, 2) for x in srednia(liczby(wiersze()), 3)]);
+
+# ---------- właściwości i własne wyjątki ----------
+class BrakSrodkow(Exception) { }
+
+class Konto {
+    private saldo: f64 = 0;
+    prop stan: f64 => saldo;                      # tylko odczyt
+    prop limit: f64 {                             # odczyt i zapis z kontrolą
+        get { return _limit; }
+        set { if value < 0 { raise ValueError("limit nie może być ujemny"); } _limit = value; }
+    }
+    private _limit: f64 = 0;
+
+    met wplac(kwota: f64) { saldo += kwota; }
+    met wyplac(kwota: f64) {
+        if saldo - kwota < -_limit { raise BrakSrodkow(f"brakuje {kwota - saldo - _limit:.2f} zł"); }
+        saldo -= kwota;
+    }
+}
+
+konto = Konto();
+konto.wplac(100);
+for kwota in [60.0, 60.0] {
+    try { konto.wyplac(kwota); }
+    except BrakSrodkow as e { print("odmowa:", e); }
+    else { print("wypłacono", kwota); }
+    finally { print("stan:", konto.stan); }
+}
+try { konto.limit = -5; } except ValueError as e { print("błąd:", e); }
+konto.limit = 50;
+konto.wyplac(60);
+print("stan:", konto.stan);
