@@ -3,7 +3,7 @@
 Interpreter drzewa składni w C++20 (`bin/axiom.exe`) z narzędziami (testy, formatter, dokumentacja,
 konwerter z Pythona i MATLAB-a, linter, profiler, menedżer pakietów, serwer języka, debugger). Typowane
 funkcje `@jit` / `@aot` / `@parallel` są kompilowane do kodu natywnego przez systemowy kompilator C++.
-JIT całych programów (LLVM) i GPU są planowane.
+JIT całych programów (LLVM) i tensory są planowane.
 
 ## Budowanie i uruchamianie
 
@@ -27,7 +27,7 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/parser.*`, `src/ast.h` | Parser rekurencyjny: bloki `{ }`, wymagany `;`, `fun`/`met`/`con`, modyfikatory składowych, `prop`, `where`, lambdy `x => ...`, bloki `test`, LINQ, wzorce `match` |
 | `src/value.h`, `src/objects.cpp` | Wartości, słowniki z zachowaniem kolejności, równość, haszowanie, `str`/`repr`, formatowanie |
 | `src/fast.h` | Szybkie ścieżki interpretera: odczyt bez kopiowania, arytmetyka, proste wywołania, bloki bez własnego zasięgu |
-| `src/check.*` | Kontrola przed uruchomieniem: własność, zależności (`needs`), `@cuda`; `axiom check --fix`, `axiom needs` |
+| `src/check.*` | Kontrola przed uruchomieniem: własność, zależności (`needs`), nagłówki kerneli `@cuda`; `axiom check --fix`, `axiom needs` |
 | `src/proptest.cpp` | Testy własności: losowanie danych według typu i upraszczanie przykładu |
 | `src/interp.*` | Zasięgi blokowe, instrukcje, klasy (MRO C3), przeciążanie, modyfikatory dostępu, właściwości, `static`, `readonly`, wyjątki (`except*`), moduły, `axiom test` |
 | `src/generics.cpp` | Generyki: specjalizacje, ograniczenia (`A + B`, `where`), wnioskowanie (także z konstruktora), niejawne `this` |
@@ -37,6 +37,7 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/numeric.cpp`, `src/numeric2.cpp` | Rozkłady, wartości własne, FFT, równania różniczkowe, optymalizacja, całkowanie, statystyka |
 | `src/plot.cpp` | Moduł `wykres` (`pyplot`): wykresy SVG / HTML |
 | `src/jit.cpp` | `@jit` / `@aot` / `@inline` / `@parallel`: tłumaczenie na C++ i kompilacja do `.axcache/` |
+| `src/cuda.*` | Kernele `@cuda`: sterownik NVIDIA i NVRTC (ładowane przy pierwszym użyciu), `buffer<T>`, `cuda.launch`, błędy z karty; tłumaczenie na CUDA C++ robi `src/jit.cpp` |
 | `src/sched.cpp`, `src/coro.*` | Planista zadań na włóknach, kanały, blokady |
 | `src/ffi.cpp` | Wywołania bibliotek C |
 | `src/bigint.cpp` | `int` dowolnej precyzji |
@@ -84,6 +85,8 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 - Zadania `spawn` / `async` / `await` na planiście, `Channel`, `Mutex`, `RwLock`, `Semaphore`, `Atomic`, `gather`.
 - FFI do C: `extern "C" from "..."`, `import c "..."`, moduł `ffi`.
 - Kompilacja funkcji `@jit` / `@aot` / `@parallel` (rozdział 12 specyfikacji); `jit_status(f)` podaje wynik.
+- **Kernele `@cuda`** na kartach NVIDIA (rozdział 15 specyfikacji): `buffer<T>`, `cuda.launch`, atomiki, pamięć
+  współdzielona, wyjątki z karty.
 - Narzędzia: `axiom test` (JUnit, pokrycie kodu), `fmt`, `lint`, `prof`, `doc`, `migrate`, `build`, `lsp`, `dap`,
   pakiety (`new`, `add`, `install`, `update`), komunikaty EN.
 - **Kontrola przed uruchomieniem** (spec 8.2–8.3): tryby parametrów `mut` / `move`, wyrażenie `move x`, klauzula
@@ -103,8 +106,9 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | Błędy typów i dostępu | Zgłaszane w czasie wykonania (`TypeError`, `AttributeError`) | W czasie kompilacji |
 | Generyki | Specjalizacja i kontrola typów w czasie wykonania | Monomorfizacja |
 | FFI | Tylko C ABI | C++, C#, most do Pythona |
-| `gpu`, `cuda`, `tensor` | Wywołanie funkcji zgłasza `NotImplementedError` | GPU Runtime |
-| `@cuda`, `@device` | Zawsze błąd przed uruchomieniem (`NotImplementedError` przy wywołaniu dekoratora w czasie działania) | Kernele GPU |
+| `tensor`, `cuda.stream` | Wywołanie funkcji zgłasza `NotImplementedError` | Tensory, własne strumienie |
+| `@cuda` | Tylko karty NVIDIA (pierwsza widoczna), typowany podzbiór jak w `@jit` z `buffer<T>` zamiast list i macierzy; potrzebny CUDA Toolkit (NVRTC). Sprawdzone na jednej karcie (RTX 5070, Windows); CI nie ma GPU i sprawdza tylko tłumaczenie | `struct` i `vec<T, N>` w kernelach, wiele kart, inne akceleratory |
+| `axiom build` z `@cuda` | Program zawiera źródło, a nie skompilowany kernel: bez `.axcache` potrzebuje NVRTC | Kernele w programie |
 | Własność | Kontrola lokalna w funkcji: nie widać zmian przez alias ukryty w polu lub kolekcji ani zapisania pożyczonego obiektu w polu | Analiza między funkcjami |
 | `needs` | Metody obiektów o nieznanym typie sprawdzane dopiero w czasie działania (`NeedsError`); konsola, czas i liczby losowe nie są śledzone | Pełna kontrola statyczna |
 | Macierze | 2D (f64 i zespolone), własne algorytmy bez BLAS/LAPACK; `eig` tylko dla symetrycznych (`eigvals` dla dowolnych) | Tensory, typy elementów, BLAS/LAPACK, GPU |

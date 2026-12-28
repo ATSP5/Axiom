@@ -27,7 +27,7 @@ narzedzia/wlasnosc.ax:41:36: ownership error: variable 'x' was moved in line 41 
 narzedzia/wlasnosc.ax:42:53: ownership error: method 'append' changes parameter 'xs', which function 'zle23' only borrows for reading — declare: mut xs
 narzedzia/wlasnosc.ax:43:40: ownership error: changing 'a' inside the loop that iterates over it (line 43) — iterate over a copy: list(a)
 narzedzia/wlasnosc.ax:44:35: ownership error: variable 'a' was moved in line 44 — assign it a new value or pass a copy: copy.deepcopy(a)
-narzedzia/wlasnosc.ax:45:2: GPU error: @cuda: Axiom has no GPU compiler yet, and the function must not silently run on the CPU — remove @cuda (interpreter) or use @jit (native CPU code)
-narzedzia/wlasnosc.ax:46:6: GPU error: @cuda: Axiom has no GPU compiler yet, and the function must not silently run on the CPU — remove @cuda (interpreter) or use @jit (native CPU code)
+narzedzia/wlasnosc.ax:45:2: GPU error: @cuda: parameter 'x' has no type (numbers, bool, buffer<T>)
+narzedzia/wlasnosc.ax:46:2: GPU error: @device: the decorator works only on functions
 narzedzia/wlasnosc.ax:55:9: ownership error: cannot move variable 'g_mod': a nested function uses it (line 51)
 [exit 1]

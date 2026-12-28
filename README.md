@@ -6,7 +6,8 @@ A scripting language with Python's ergonomics and C#-style syntax: braces, semic
 and built-in matrices. Typed numeric functions marked `@jit` are compiled to native code.
 
 > **Status: early (0.2).** Programs run in a tree-walking interpreter with roughly CPython's speed; only
-> `@jit` / `@aot` / `@parallel` functions run natively. There is no GPU support yet. The syntax may change.
+> `@jit` / `@aot` / `@parallel` functions run natively, and `@cuda` kernels
+> run on NVIDIA cards. The syntax may change.
 > Compiler messages are in Polish by default (`--lang=en` switches most of them to English), and so are the
 > specification and the examples.
 
@@ -57,6 +58,7 @@ test "largest picks the maximum" { assert(largest([1, 5, 2]) == 5); }
   minimal example.
 - **Numerics built in.** `Matrix` literals, `solve`, decompositions, FFT, ODE solvers, optimization,
   statistics, and SVG/HTML plots, without extra packages.
+- **GPU kernels.** `@cuda` compiles a typed function for an NVIDIA card. It never falls back to the CPU.
 - **Migration tools.** `axiom migrate` converts Python and MATLAB/Octave files and reports the places that
   need manual work.
 - **Tooling in one executable.** Tests with coverage, formatter, linter, profiler, documentation generator,
@@ -158,6 +160,38 @@ Generators and property access are not in that set and are 3–4 times slower th
 of times slower: raising and catching one costs a few microseconds. Run it yourself:
 `powershell -ExecutionPolicy Bypass -File bench/run.ps1`.
 
+## GPU (NVIDIA CUDA)
+
+```axiom
+@cuda
+fun add(a: buffer<f32>, b: buffer<f32>, mut c: buffer<f32>, n: int) {
+    i = gpu.global_id();
+    if i < n { c[i] = a[i] + b[i]; }
+}
+
+n = 1000;
+a = buffer<f32>([float(i) for i in range(n)]);            # copied to the card
+b = buffer<f32>([1.0] * n);
+c = buffer<f32>(n);                                       # zeros
+await cuda.launch(add, grid = (n + 255) // 256, block = 256)(a, b, c, n);
+print(c.to_list()[:3]);                                   # [1.0, 2.0, 3.0]
+```
+
+You need an NVIDIA driver and the CUDA Toolkit (its NVRTC library compiles the kernel; no C++ compiler is used).
+The compiled kernel is cached in `.axcache/`, and later runs on the same card model need only the driver.
+Without a card, launching a kernel or creating a buffer raises `CudaError`; `cuda.is_available()` tells you in
+advance.
+
+- Kernels accept numbers, `bool` and `buffer<T>` (`f32`, `f64`, `i32`, `i64`, `u8`), and can call other typed functions.
+- `gpu` has thread and block ids, `sync_threads()`, `shared<T, N>()` and `atomic_add` / `atomic_min` / `atomic_max`.
+- Errors come back as exceptions: an index out of range in a kernel raises `IndexError` at `await`.
+- `+ - * /` round exactly as on the CPU. `@cuda(fast = true)` trades that for speed, and `check = false`
+  removes index checks.
+
+[examples/cuda.ax](examples/cuda.ax) draws a Mandelbrot set. The same computation at
+2048×2048 with up to 1000 iterations took 42 ms on an
+RTX 5070 Laptop GPU and 150 ms with `@jit` on all cores of a Ryzen 9 8940HX. Tested only on that card, under Windows.
+
 ## Commands
 
 ```text
@@ -185,8 +219,7 @@ breakpoints. The extension looks for `bin\axiom.exe` in the open folder; elsewhe
 
 ## Not there yet
 
-- GPU: `tensor` and the `gpu` / `cuda` functions raise `NotImplementedError`, and `@cuda` is always an
-  error, so a GPU function never runs silently on the CPU.
+- GPU: `tensor`, custom CUDA streams, several cards, queries on the GPU, and cards from other vendors.
 - Bytecode VM and an LLVM JIT for whole programs.
 - Interpreted code runs on one thread, including tasks and `.par()` queries. `parallel for` uses several cores
   only inside `@jit` functions.

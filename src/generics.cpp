@@ -5,6 +5,7 @@
 // Parametr typu jest w czasie wykonania zmienną zawierającą TypeAliasObj (typ + środowisko),
 // więc zwykłe sprawdzanie adnotacji (checkType) rozwiązuje `T` tak jak każdą inną nazwę typu.
 #include "interp.h"
+#include "cuda.h"
 #include <algorithm>
 
 namespace ax {
@@ -222,6 +223,11 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
         if (i) { key += ", "; shown += ", "; }
         key += canonType(al->type, e);
         shown += canonType(al->type, e, 0, true);
+    }
+    if (isKind(target, Kind::Class) && as<ClassObj>(target)->name == "buffer" && as<ClassObj>(target)->flavor == ClassFlavor::Class && binds.size() == 1 && as<ClassObj>(target)->ctor) {
+        auto b = makeObj<BuiltinObj>("buffer<" + shown + ">", [](Interp& I, Value self, Args& a) -> Value { return cudaMakeBuffer(I, as<StrObj>(self)->s, a); });
+        b->data = mkStr(shown);
+        return Value::obj(b);
     }
     struct { size_t n; size_t size() const { return n; } } targs{binds.size()};
     auto arityError = [&](const std::string& what, size_t want) {

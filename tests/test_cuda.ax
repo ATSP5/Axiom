@@ -1,0 +1,122 @@
+# Kernele na karcie NVIDIA. Bez karty albo CUDA Toolkit (np. w CI) sprawdzane jest tylko tłumaczenie kerneli.
+import math;
+
+SKALA = 3;
+fun(f32) kwadrat(x: f32) { return x * x; }
+@device fun(f32) plus(x: f32, y: f32) { return x + y; }
+
+@cuda
+fun dodaj(A: buffer<f32>, B: buffer<f32>, mut C: buffer<f32>, n: i32) {
+    i = gpu.global_id(0);
+    if i < n { C[i] = plus(kwadrat(A[i]) * 0.5, B[i]) * SKALA; }
+}
+@cuda
+fun histogram(x: buffer<i32>, mut h: buffer<i64>, mut najw: buffer<f32>, mut najm: buffer<f64>) {
+    i = gpu.global_id();
+    gpu.atomic_add(h, x[i] % 10, 1);
+    gpu.atomic_max(najw, 0, x[i]);
+    gpu.atomic_min(najm, 0, -x[i]);
+}
+@cuda
+fun suma_blokow(x: buffer<f32>, mut w: buffer<f32>) {
+    t = gpu.shared<f32, 256>();
+    l = gpu.local_id();
+    t[l] = x[gpu.global_id()];
+    gpu.sync_threads();
+    k = gpu.block_size() // 2;
+    while k > 0 {
+        if l < k { t[l] += t[l + k]; }
+        gpu.sync_threads();
+        k = k // 2;
+    }
+    if l == 0 { w[gpu.block_id()] = t[0]; }
+}
+fun wzor(x: f64, k: int) {
+    r = math.sqrt(abs(x)) + x % 3 + x // 2 + k % 7 - (-k) // 3 + (k << 2) + k ^ 2 + min(x, 2.5, k) + max(k, 3);
+    r += math.floor(x) + int(x * 3.0) + (1.0 if 0 < x < 5 else -1.0) + math.pi + k / 3;
+    for i in 1 to 5 { if i == 3 { continue; } r += i / 7; }
+    for y in 0.0 to 1.0 step 0.25 { r += y; }
+    return r;
+}
+@cuda
+fun zgodnosc(x: buffer<f64>, mut y: buffer<f64>) { i = gpu.global_id(); y[i] = wzor(x[i], i); }
+@cuda
+fun macierz(mut w: buffer<i32>, n: int) {
+    i = gpu.global_id(0); j = gpu.global_id(1);
+    w[j * n + i] = 100 * j + i;
+}
+@cuda
+fun zwieksz(mut x: buffer<i32>) { x[gpu.global_id()] += 1; }
+@cuda
+fun bledy(mut x: buffer<i32>, d: int) {
+    i = gpu.global_id();
+    if i == 7 and d < 2 { x[0] = 10 // d; }
+    if i == 9 and d == 1 { raise ValueError("własny 100%"); }
+    if i == 5 and d == 2 { x[i + 1000] = 1; }
+    if i == 3 and d == 3 { x[0] = 2147483647 + d; }
+}
+
+for k in [dodaj, histogram, suma_blokow, zgodnosc, macierz, zwieksz, bledy] { assert("axk" in cuda.source(k)); }
+
+fun blad(typ, f, tekst: str) {
+    try { f(); } except typ as e { assert(tekst in str(e), str(e)); return; }
+    assert(false, "brak wyjątku: " + tekst);
+}
+
+async fun sprawdz() {
+    n = 1000;
+    A = buffer<f32>([float(i) for i in range(n)]);
+    B = buffer<f32>([1.0] * n);
+    C = buffer<f32>(n);
+    await cuda.launch(dodaj, grid = (n + 255) // 256, block = 256)(A, B, C, n);
+    assert(C.to_list() == [(i * i * 0.5 + 1) * 3 for i in range(n)]);
+    assert(len(C) == n and C[-1] == C.to_list()[-1] and C.dtype == "f32" and str(C) == "buffer<f32>(1000)");
+
+    h = buffer<i64>(10); najw = buffer<f32>(1); najm = buffer<f64>(1);
+    await cuda.launch(histogram, grid = 4)(buffer<i32>(list(range(1024))), h, najw, najm);
+    assert(h.to_list() == [103] * 4 + [102] * 6 and najw[0] == 1023 and najm[0] == -1023);
+
+    w = buffer<f32>(4);
+    await cuda.launch(suma_blokow, grid = 4)(buffer<f32>([1.0] * 1024), w);
+    assert(w.to_list() == [256.0] * 4);
+
+    xs = [i * 0.37 - 40 for i in range(512)];
+    y = buffer<f64>(512);
+    await cuda.launch(zgodnosc, grid = 2)(buffer<f64>(xs), y);
+    wynik = y.to_list();
+    for i in range(512) { assert(abs(wynik[i] - wzor(xs[i], i)) < 1e-9, f"{i}: {wynik[i]} {wzor(xs[i], i)}"); }
+
+    m = buffer<i32>(64);
+    await cuda.launch(macierz, grid = (8 / 4, 2), block = (4, 4))(m, 8);
+    assert(m.to_matrix(8, 8)[3, 5] == 305);
+
+    z = buffer<i32>(256);
+    for i in range(300) { cuda.launch(zwieksz, grid = 1)(z); }      # bez await: kolejność uruchomienia jest zachowana
+    assert(z.to_list() == [300] * 256);
+    z.write(list(range(256)));
+    assert(z[255] == 255);
+
+    blad(ZeroDivisionError, () => await cuda.launch(bledy, grid = 1, block = 8)(z, 0), "[kernel 'bledy', wątek 7]");
+    blad(ValueError, () => await cuda.launch(bledy, grid = 1)(z, 1), "własny 100% [kernel");
+    blad(IndexError, () => await cuda.launch(bledy, grid = 1)(z, 2), "indeks bufora 1005 poza zakresem (długość 256)");
+    blad(OverflowError, () => await cuda.launch(bledy, grid = 1)(z, 3), "wartość 2147483650 poza zakresem typu i32");
+    z.write([0] * 256);
+    await cuda.launch(bledy, grid = 1, block = 8)(z, 1);              # po błędzie kernel działa dalej
+    assert(z[0] == 10);
+    cuda.launch(bledy, grid = 1)(z, 2);
+    blad(IndexError, () => z.to_list(), "indeks bufora 1005");        # błąd kernela bez await zgłasza odczyt bufora
+
+    blad(TypeError, () => cuda.launch(zwieksz, grid = 1)(w), "oczekiwano buffer<i32>, otrzymano buffer<f32>");
+    blad(ValueError, () => cuda.launch(zwieksz, grid = 1, block = 100_000)(z), "block ma za dużo wątków");
+    z.free();
+    blad(ValueError, () => z.to_list(), "zwolniony");
+    blad(ValueError, () => cuda.launch(zwieksz, grid = 1)(z), "zwolniony");
+}
+
+fun gotowe() {          # karta, sterownik i kompilator NVRTC
+    if not cuda.is_available() { return false; }
+    try { cuda.launch(zwieksz, grid = 1)(buffer<i32>(256)); cuda.synchronize(); } except CudaError as e { return "NVRTC" not in str(e); }
+    return true;
+}
+if gotowe() { await sprawdz(); }
+print("cuda: ok");

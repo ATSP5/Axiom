@@ -13,11 +13,11 @@ Rozszerzenie plików: `.ax`. Kodowanie źródeł: UTF-8.
 > **Stan implementacji (interpreter etapu 1, wersja 0.2).** Specyfikacja opisuje język docelowy.
 > Fragmenty oznaczone **„planowane”** jeszcze nie działają: składnia jest zwykle przyjmowana, ale wykonanie
 > zgłasza `NotImplementedError` albo działa w uproszczeniu (np. `parallel for` w interpreterze liczy sekwencyjnie). Wyjątkiem jest `@cuda`:
-> zawsze jest błędem, żeby funkcja dla GPU nie liczyła po cichu na CPU.
+> bez karty NVIDIA kernel zgłasza `CudaError`, nigdy nie liczy zastępczo na CPU.
 >
 > | Działa | Planowane |
 > |---|---|
-> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test` i testy własności (22.1), własność `mut`/`move` (8.2), zależności `needs` (8.3), `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), GPU (15), tensory n-wymiarowe (16), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
+> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test` i testy własności (22.1), własność `mut`/`move` (8.2), zależności `needs` (8.3), `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), kernele `@cuda` (15), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), tensory n-wymiarowe (16), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
 
 ---
 
@@ -819,7 +819,7 @@ fun zapisz_strone(url: str, baza: str) needs net, db {
   zależności funkcji, w której powstała.
 - Kod poza funkcjami i bloki `test` mogą używać wszystkiego.
 - Metodę obiektu o nieznanym typie sprawdza interpreter w chwili wywołania (`NeedsError`).
-- Konsola, czas i liczby losowe nie są śledzone.
+- Konsola, czas, liczby losowe i karta graficzna nie są śledzone.
 
 `axiom needs plik.ax` wypisuje zależności funkcji, `axiom check --fix plik.ax` dopisuje brakujące `needs` i `mut`,
 a `reflect.signature(f).needs` podaje je w programie.
@@ -1073,7 +1073,7 @@ except* ValueError as grupa { log(grupa.exceptions) }
 
 Hierarchia wyjątków jest zgodna z Pythonem (`BaseException → Exception → ...`). W kodzie
 kompilowanym (`@jit`/`@aot`) wyjątki są implementowane bez kosztu na ścieżce bez błędu
-(zero-cost unwinding w LLVM). W kernelach `@cuda` wyjątki są niedozwolone (patrz 15.4).
+(zero-cost unwinding w LLVM). Błąd w kernelu `@cuda` wraca jako wyjątek przy `await` (patrz 15.3).
 
 ---
 
@@ -1505,9 +1505,13 @@ async fun monitoruj(zdarzenia: Channel[Zdarzenie]) {
 
 ## 15. GPU / CUDA
 
-> **Stan:** cały rozdział jest **planowany** (etap 5). `@cuda` i `@device` są zawsze błędem
-> zgłaszanym przed uruchomieniem programu (funkcja nie liczy zastępczo na CPU), a użycie `gpu`, `cuda` i `tensor`
-> zgłasza `NotImplementedError`.
+> **Stan:** działają kernele `@cuda` na kartach NVIDIA, `buffer<T>`, `cuda.launch`, `gpu.*` i wyjątki z karty.
+> Planowane: tensory na GPU (16), `struct` i `vec<T, N>` w kernelach, własne strumienie (`cuda.stream`), wiele kart
+> i inne akceleratory.
+
+**Funkcja `@cuda` nigdy nie liczy się na CPU.** Bez karty, sterownika albo kompilatora NVRTC (CUDA Toolkit)
+`buffer<T>(...)` i `cuda.launch(...)(...)` zgłaszają `CudaError`. Wywołanie kernela jak zwykłej funkcji to `TypeError`.
+Program, który ma działać także bez karty, sprawdza `cuda.is_available()` i sam wybiera inną funkcję.
 
 ### 15.1 Kernele
 
@@ -1521,37 +1525,67 @@ fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, mut C: buffer<f32>, n: i32) {
 }
 ```
 
-### 15.2 Uruchamianie
+Kernel wykonuje się w `grid × block` wątkach. Wymiar `d` to literał 0, 1 lub 2 (domyślnie 0):
+
+| Funkcja | Znaczenie |
+|---|---|
+| `gpu.global_id(d)`, `gpu.local_id(d)`, `gpu.block_id(d)` | numer wątku w całości, numer w bloku, numer bloku |
+| `gpu.block_size(d)`, `gpu.grid_size(d)` | wątki w bloku, bloki |
+| `gpu.sync_threads()` | czeka na wszystkie wątki bloku |
+| `gpu.shared<T, N>()` | tablica wspólna dla wątków bloku; `N` to literał lub stała modułu |
+| `gpu.atomic_add(b, i, v)`, `gpu.atomic_min`, `gpu.atomic_max` | niepodzielna zmiana `b[i]`, zwraca poprzednią wartość |
+
+Zwykły zapis `b[i] += v` z wielu wątków do tego samego elementu gubi zmiany, tak jak w CUDA C++.
+
+### 15.2 Bufory i uruchamianie
 
 ```axiom
-async fun main() {
-    A = tensor.rand<f32>(N).to(gpu);
-    B = tensor.rand<f32>(N).to(gpu);
-    C = tensor.empty<f32>(N, device = gpu);
+A = buffer<f32>([1.0, 2.0, 3.0]);       # kopia listy (także Matrix, bytes) na kartę
+C = buffer<f32>(1000);                  # 1000 zer
+C.write(dane); C.to_list(); C.to_matrix(10, 100); C[0]; len(C); C.dtype; C.free();
 
+async fun main() {
     cpu_task = spawn calculate(dane);
-    gpu_task = cuda.launch(dodaj_wektory, grid = N / 256, block = 256)(A, B, C, N);
+    gpu_task = cuda.launch(dodaj_wektory, grid = (n + 255) // 256, block = 256)(A, B, C, n);
 
     await cpu_task;
     await gpu_task;                     # CPU nie jest blokowane w czasie pracy GPU
 }
 ```
 
-### 15.3 Strumienie i zależności
+- `grid` (liczba bloków) i `block` (wątki w bloku, domyślnie 256) to liczba albo krotka do 3 liczb.
+- Pamięć bufora jest zwalniana razem z ostatnią referencją albo przez `free()`. Odczyt `C[0]` w pętli jest wolny,
+  bo każdy raz kopiuje dane z karty; lepiej raz wywołać `to_list()`.
+- Dostępne są też `cuda.device_name()`, `cuda.device_count()`, `cuda.synchronize()` i `cuda.source(kernel)`
+  (wygenerowane źródło CUDA C++).
 
-Każde `cuda.launch` zwraca `Task`. Runtime sam łączy zależności między zadaniami (wejście jednego kernela
-jest wyjściem innego) w graf CUDA, bez zbędnych synchronizacji. Jawne strumienie:
-`with cuda.stream() as s { ... }`.
+### 15.3 Kolejność i błędy
+
+`cuda.launch(...)(...)` zwraca `Task`. Kernele i kopiowania wykonują się w kolejności uruchomienia, więc następny
+kernel widzi wyniki poprzedniego także bez `await`.
+
+Błąd w kernelu kończy jego wątek i wraca jako wyjątek z numerem wątku: `IndexError` (indeks poza buforem),
+`ZeroDivisionError`, `OverflowError` (np. wartość poza `i32`), `AssertionError` albo typ z `raise Typ("tekst")`.
+Zgłasza go `await`, a bez `await` najbliższy odczyt lub zapis bufora. Pozostałe wątki kończą pracę, więc bufory mogą
+zawierać część wyników. `try` wewnątrz kernela nie działa.
 
 ### 15.4 Ograniczenia kodu `@cuda`
 
-- tylko typy statyczne (pełna inferencja wymagana),
-- brak alokacji na stercie, wyjątków, obiektów `class` i wywołań funkcji dynamicznych,
-- dozwolone: `struct`, `vec<T,N>`, `buffer<T>`, funkcje `@cuda` i `@device`, pamięć współdzielona
-  `gpu.shared<f32, 256>()`, `gpu.sync_threads()`, operacje atomowe.
+- Każdy parametr ma typ: liczba, `bool` albo `buffer<T>` (`T`: `f32`, `f64`, `i32`, `i64`, `u8`). Kernel niczego nie
+  zwraca, a bufory, które zmienia, oznacza `mut`. Nagłówek jest sprawdzany przed uruchomieniem programu, a treść
+  przy pierwszym `cuda.launch`.
+- W środku działa to, co w `@jit`: liczby, pętle, warunki, funkcje matematyczne i wywołania innych funkcji
+  z typami. Nie działają teksty, listy, macierze, obiekty, `parallel for` i rekurencja.
+- `@device` oznacza funkcję pomocniczą tylko dla kerneli. Zwykłe funkcje można wywoływać bez oznaczenia.
+- Zmienne modułu (liczby, `bool`) są przekazywane przy uruchomieniu, tylko do odczytu.
+- Działania na `f32` i literale albo liczbie całkowitej dają `f32`, a z `f64` dają `f64`. Zmienna `s = 0.0` jest `f64`;
+  do szybkich sum na zwykłych kartach napisz `s: f32 = 0.0`.
+- `+ - * /` zaokrąglają tak samo jak na CPU. Funkcje takie jak `sin` mogą się różnić na ostatnich cyfrach.
+- `@cuda(fast = true)` włącza szybszą, mniej dokładną matematykę. `@cuda(check = false)` wyłącza kontrolę
+  indeksów: zapis poza bufor psuje wtedy dane albo przerywa pracę karty.
 
-Ścieżka kompilacji: AST → MLIR (dialekty `gpu`, `nvvm`) → PTX → CUDA Driver API.
-Backend jest abstrakcyjny: `device = gpu` może w przyszłości oznaczać inny akcelerator (np. ADEX).
+Ścieżka kompilacji: AST → CUDA C++ → NVRTC → kod karty (`.axcache/axcuda_*.cubin`) → CUDA Driver API. Zmienna
+środowiskowa `AXIOM_CUDA=0` wyłącza CUDA, a `CUDA_VISIBLE_DEVICES` wybiera kartę.
 
 ---
 

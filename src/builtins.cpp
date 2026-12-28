@@ -1,4 +1,5 @@
 // Axiom — funkcje, typy, metody i moduły wbudowane.
+#include "cuda.h"
 #include "fast.h"
 #include <cmath>
 #include <algorithm>
@@ -585,12 +586,6 @@ static Value directive(Interp& I, Value self, Args& a) {
         argCount(I2, b, 1, 1, "dekorator");
         return b.pos[0];
     });
-}
-
-// @cuda / @device: nie ma jeszcze kompilatora GPU, a liczenie po cichu na CPU byłoby mylące
-static Value gpuDirective(Interp& I, Value, Args&) {
-    I.raise("NotImplementedError", "@cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — "
-                                   "usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)");
 }
 
 // moduły-zaślepki dla funkcji z późniejszych etapów
@@ -1532,6 +1527,7 @@ void Interp::installBuiltins() {
     mkCls("ModuleNotFoundError", ClassFlavor::Class, imp, nullptr, true);
     mkCls("SyntaxError", ClassFlavor::Class, exc, nullptr, true);
     ClassObj* qerr = mkCls("QueryError", ClassFlavor::Class, exc, nullptr, true);
+    mkCls("CudaError", ClassFlavor::Class, runtime, nullptr, true);
     mkCls("QueryOrderError", ClassFlavor::Class, qerr, nullptr, true);
     ClassObj* grp = mkCls("ExceptionGroup", ClassFlavor::Class, exc, nullptr, true);
     grp->attrs[intern("__init__")] = mkBuiltin("__init__", excGroupInit);
@@ -1547,7 +1543,7 @@ void Interp::installBuiltins() {
         {"hasattr", bHasattr}, {"open", bOpen}, {"exit", bExit}, {"assert", bAssert}, {"gather", bGather},
         {"super", bSuper}, {"iter", bIter},
         // dyrektywy kompilatora
-        {"jit", directive}, {"aot", directive}, {"parallel_fn", directive}, {"device", gpuDirective},
+        {"jit", directive}, {"aot", directive}, {"parallel_fn", directive},
         {"inline", directive}, {"export", directive}, {"layout", directive}, {"noinline", directive},
     };
     for (auto& f : fns) def(f.n, mkBuiltin(f.n, f.f));
@@ -1575,10 +1571,7 @@ void Interp::installBuiltins() {
         }
         def(mod, Value::obj(m));
     };
-    stub("gpu", {"global_id", "local_id", "block_id", "sync_threads", "shared"}, "GPU Runtime będzie dostępny w etapie 5");
-    stub("cuda", {"launch", "stream", "synchronize", "device_count"}, "GPU Runtime będzie dostępny w etapie 5");
-    // @cuda jako dekorator: moduł `cuda` jest wywoływalny
-    as<ModuleObj>(builtins->find(intern("cuda"))->v)->natives[intern("__call__")] = mkBuiltin("cuda", gpuDirective);
+    installCuda(*this, builtins);   // @cuda, @device, moduły cuda i gpu, buffer<T>
     stub("tensor", {"zeros", "ones", "empty", "rand", "from_list", "arange"}, "tensory będą dostępne w etapie 5");
 }
 

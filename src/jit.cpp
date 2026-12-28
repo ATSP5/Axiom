@@ -7,6 +7,7 @@
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
 #include "interp.h"
 #include "tools.h"
+#include "cuda.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -137,14 +138,18 @@ int errorKind(const std::string& cls) {
 }
 
 // ======================================================================= typy
-enum class JT : uint8_t { None, Void, Bool, I64, F64, Mat, ArrF, ArrI };
+// F32 i bufory występują tylko w kernelach @cuda (w kodzie @jit f32 to double zaokrąglany przy zapisie)
+enum class JT : uint8_t { None, Void, Bool, I64, F32, F64, Mat, ArrF, ArrI, BufF32, BufF64, BufI32, BufI64, BufU8 };
 
 struct Rng { bool on = false; int64_t lo = 0, hi = 0; std::string name; bool f32 = false; };
 
 struct NotCompilable { std::string why; int line; };
 [[noreturn]] void nope(Node* at, const std::string& why) { throw NotCompilable{why, at ? at->line : 0}; }
 
-bool isNum(JT t) { return t == JT::Bool || t == JT::I64 || t == JT::F64; }
+bool isNum(JT t) { return t == JT::Bool || t == JT::I64 || t == JT::F32 || t == JT::F64; }
+bool isFlt(JT t) { return t == JT::F32 || t == JT::F64; }
+bool isBuf(JT t) { return t >= JT::BufF32; }
+JT bufElem(JT t) { return t == JT::BufF32 ? JT::F32 : t == JT::BufF64 ? JT::F64 : JT::I64; }
 const char* ctype(JT t) {
     switch (t) {
         case JT::Void: return "void";
@@ -154,10 +159,16 @@ const char* ctype(JT t) {
         case JT::Mat: return "AxMat";
         case JT::ArrF: return "AxArrF";
         case JT::ArrI: return "AxArrI";
+        case JT::F32: return "float";
+        case JT::BufF32: return "AxBuf<float>";
+        case JT::BufF64: return "AxBuf<double>";
+        case JT::BufI32: return "AxBuf<int>";
+        case JT::BufI64: return "AxBuf<int64_t>";
+        case JT::BufU8: return "AxBuf<unsigned char>";
         default: return "void";
     }
 }
-char sigChar(JT t) { return "?vbifmFI"[(int)t]; }
+char sigChar(JT t) { return "?vbigfmFI01234"[(int)t]; }
 
 bool typeFromNode(TypeNode* t, JT& jt, Rng& rg) {
     if (!t || !t->alts.empty() || t->optional) return false;
@@ -179,6 +190,26 @@ bool typeFromNode(TypeNode* t, JT& jt, Rng& rg) {
         if (e == JT::I64) { jt = JT::ArrI; return true; }
     }
     return false;
+}
+
+JT bufType(const std::string& elem) {
+    if (elem == "f32") return JT::BufF32;
+    if (elem == "f64" || elem == "float") return JT::BufF64;
+    if (elem == "i32") return JT::BufI32;
+    if (elem == "i64" || elem == "int") return JT::BufI64;
+    if (elem == "u8") return JT::BufU8;
+    return JT::None;
+}
+// typy dozwolone w kernelu: liczby, bool i buffer<T>
+bool gpuType(TypeNode* t, JT& jt, Rng& rg) {
+    if (!t || !t->alts.empty() || t->optional) return false;
+    if (t->name == "f32") { jt = JT::F32; return true; }
+    if (t->name == "buffer") {
+        if (t->args.size() != 1 || !t->args[0]->alts.empty() || t->args[0]->optional) return false;
+        jt = bufType(t->args[0]->name);
+        return jt != JT::None;
+    }
+    return typeFromNode(t, jt, rg) && isNum(jt);
 }
 
 std::string sanitize(const std::string& s) {
@@ -218,7 +249,8 @@ std::string ilit(int64_t v) {
 
 // ======================================================================= jednostka kompilacji
 struct LVar { std::string c; JT t = JT::None; Rng rg; bool fixed = false; int scopeDepth = 0; };
-struct Ex { std::string c; JT t = JT::None; bool intLit = false; int64_t lit = 0; };
+// weak: literał zmiennoprzecinkowy (w kernelu dopasowuje się do f32: x * 0.5 nie wymusza obliczeń f64)
+struct Ex { std::string c; JT t = JT::None; bool intLit = false; int64_t lit = 0; bool weak = false; };
 
 struct Fn {
     FuncDecl* d = nullptr;
@@ -231,6 +263,7 @@ struct Fn {
     bool retFixed = false, forceInline = false, analyzed = false;
     std::map<std::pair<Node*, int>, std::unique_ptr<LVar>> vars;
     std::string body;
+    std::set<Fn*> calls;
 };
 struct Global { EnvRef env; int name; JT t; };
 
@@ -243,8 +276,10 @@ struct TU {
     std::vector<std::unique_ptr<Fn>> fns;
     std::map<std::string, Fn*> byKey;
     std::vector<Global> globals;
-    bool changed = false, check = true, parallel = false;
+    bool changed = false, check = true, parallel = false, gpu = false;
     explicit TU(Interp& i) : I(i) {}
+
+    bool typeOf(TypeNode* n, JT& t, Rng& rg) const { return gpu ? gpuType(n, t, rg) : typeFromNode(n, t, rg); }
 
     int globalIndex(const EnvRef& env, int name, JT t) {
         for (size_t i = 0; i < globals.size(); i++) if (globals[i].env == env && globals[i].name == name) return (int)i;
@@ -266,9 +301,9 @@ struct TU {
             JT t = args[i];
             Rng rg;
             if (p.type) {
-                if (!typeFromNode(p.type, t, rg)) nope(at, "typ parametru '" + nameOf(p.name) + "' funkcji '" + d->name + "'");
+                if (!typeOf(p.type, t, rg)) nope(at, "typ parametru '" + nameOf(p.name) + "' funkcji '" + d->name + "'");
                 JT a = args[i];
-                bool ok = a == t || a == JT::None || (t == JT::F64 && a == JT::I64);
+                bool ok = a == t || a == JT::None || (t == JT::F64 && a == JT::I64) || (gpu && isFlt(t) && isNum(a) && a != JT::Bool);
                 if (!ok) nope(at, "typ argumentu '" + nameOf(p.name) + "' funkcji '" + d->name + "'");
             }
             if (t == JT::None || t == JT::Void) nope(at, "nieznany typ argumentu '" + nameOf(p.name) + "'");
@@ -286,7 +321,7 @@ struct TU {
         f->cname = "f" + std::to_string(fns.size()) + "_" + sanitize(d->name);
         if (d->ret) {
             if (d->ret->name == "none") f->ret = JT::Void;
-            else if (!typeFromNode(d->ret, f->ret, f->retRg)) nope(at, "typ wyniku funkcji '" + d->name + "'");
+            else if (!typeOf(d->ret, f->ret, f->retRg)) nope(at, "typ wyniku funkcji '" + d->name + "'");
             f->retFixed = true;
         }
         for (Node* dec : d->decorators) {
@@ -301,6 +336,12 @@ struct TU {
     }
 };
 
+JT unify(JT a, JT b, Node* at);
+JT unifyEx(const Ex& a, const Ex& b, Node* at) {         // literał nie podnosi f32 do f64
+    if (a.t == JT::F32 && b.weak) return JT::F32;
+    if (b.t == JT::F32 && a.weak) return JT::F32;
+    return unify(a.t, b.t, at);
+}
 JT unify(JT a, JT b, Node* at) {
     if (a == JT::None) return b;
     if (b == JT::None || a == b) return a;
@@ -342,13 +383,14 @@ struct Gen {
 
     Ex conv(Ex e, JT to, Node* at) {
         if (e.t == to || e.t == JT::None) { e.t = to; return e; }
-        if (to == JT::F64 && (e.t == JT::I64 || e.t == JT::Bool)) return Ex{"(double)(" + e.c + ")", JT::F64};
+        if (to == JT::F64 && (e.t == JT::I64 || e.t == JT::Bool || e.t == JT::F32)) return Ex{"(double)(" + e.c + ")", JT::F64};
+        if (to == JT::F32 && isNum(e.t)) return Ex{"(float)(" + e.c + ")", JT::F32};
         if (to == JT::I64 && e.t == JT::Bool) return Ex{"(int64_t)(" + e.c + ")", JT::I64};
         nope(at, std::string("niejawna konwersja ") + ctype(e.t) + " -> " + ctype(to));
     }
     std::string truthy(const Ex& e, Node* at) {
         if (e.t == JT::Bool || e.t == JT::None) return e.c;
-        if (e.t == JT::I64 || e.t == JT::F64) return "(" + e.c + " != 0)";
+        if (e.t == JT::I64 || isFlt(e.t)) return "(" + e.c + " != 0)";
         nope(at, "wartość logiczna macierzy / listy");
     }
     std::string withRange(const std::string& c, JT t, const Rng& rg) {
@@ -373,8 +415,10 @@ struct Gen {
         else if (v.isInt()) t = JT::I64;
         else if (v.isFloat()) t = JT::F64;
         else if (isKind(v, Kind::Matrix)) t = JT::Mat;
+        else if (tu.gpu) nope(e, "zmienna zewnętrzna '" + nameOf(e->name) + "' typu " + tu.I.typeName(v) + " — przekaż ją jako parametr kernela");
         else nope(e, "zmienna zewnętrzna '" + nameOf(e->name) + "' typu " + tu.I.typeName(v));
         int idx = tu.globalIndex(where, e->name, t);
+        if (tu.gpu && t == JT::Mat) nope(e, "macierz '" + nameOf(e->name) + "' — przekaż dane jako parametr buffer<T>");
         const char* field = t == JT::F64 ? ".f" : t == JT::Mat ? ".m" : ".i";
         std::string c = "G[" + std::to_string(idx) + "]" + field;
         if (t == JT::Bool) c = "(" + c + " != 0)";
@@ -385,21 +429,25 @@ struct Gen {
     Ex arith(int op, Ex a, Ex b, Node* at) {
         if (a.t == JT::None || b.t == JT::None) return Ex{"0", JT::None};
         if (!isNum(a.t) || !isNum(b.t)) nope(at, std::string("operator '") + opName(op) + "' na macierzach / listach (w @jit tylko na liczbach)");
-        bool fl = a.t == JT::F64 || b.t == JT::F64;
+        const bool fl = isFlt(a.t) || isFlt(b.t);
+        const bool f32 = (a.t == JT::F32 || b.t == JT::F32) && (a.t != JT::F64 || a.weak) && (b.t != JT::F64 || b.weak);
+        const JT R = f32 ? JT::F32 : JT::F64;
+        const bool weak = fl && !f32 && (a.weak || a.intLit) && (b.weak || b.intLit);
+        auto Fl = [&](const std::string& c) { Ex x{c, R}; x.weak = weak; return x; };
         auto I = [&](const Ex& x) { return x.t == JT::Bool ? "(int64_t)(" + x.c + ")" : x.c; };
-        auto D = [&](const Ex& x) { return x.t == JT::F64 ? x.c : "(double)(" + x.c + ")"; };
+        auto D = [&](const Ex& x) { return x.t == R ? x.c : (f32 ? "(float)(" : "(double)(") + x.c + ")"; };
         switch (op) {
             case OP_ADD: case OP_SUB: case OP_MUL: case OP_EMUL: {
                 const char* o = op == OP_ADD ? " + " : op == OP_SUB ? " - " : " * ";
-                if (fl) return Ex{"(" + D(a) + o + D(b) + ")", JT::F64};
+                if (fl) return Fl("(" + D(a) + o + D(b) + ")");
                 return Ex{"(" + I(a) + o + I(b) + ")", JT::I64};
             }
-            case OP_DIV: case OP_EDIV: return Ex{"ax_div(" + D(a) + ", " + D(b) + ")", JT::F64};
+            case OP_DIV: case OP_EDIV: return Fl("ax_div(" + D(a) + ", " + D(b) + ")");
             case OP_FLOORDIV:
-                if (fl) return Ex{"ax_ffloordiv(" + D(a) + ", " + D(b) + ")", JT::F64};
+                if (fl) return Fl("ax_ffloordiv(" + D(a) + ", " + D(b) + ")");
                 return Ex{"ax_floordiv(" + I(a) + ", " + I(b) + ")", JT::I64};
             case OP_MOD:
-                if (fl) return Ex{"ax_fmod(" + D(a) + ", " + D(b) + ")", JT::F64};
+                if (fl) return Fl("ax_fmod(" + D(a) + ", " + D(b) + ")");
                 return Ex{"ax_mod(" + I(a) + ", " + I(b) + ")", JT::I64};
             case OP_POW: case OP_EPOW:
                 if (!fl) {
@@ -407,8 +455,8 @@ struct Gen {
                     if (b.intLit && b.lit == 2) return Ex{"(" + I(a) + " * " + I(a) + ")", JT::I64};
                     return Ex{"ax_ipow(" + I(a) + ", " + I(b) + ")", JT::I64};
                 }
-                if (b.intLit && b.lit == 2 && a.c.size() < 24) return Ex{"(" + D(a) + " * " + D(a) + ")", JT::F64};
-                return Ex{"std::pow(" + D(a) + ", " + D(b) + ")", JT::F64};
+                if (b.intLit && b.lit == 2 && a.c.size() < 24) return Fl("(" + D(a) + " * " + D(a) + ")");
+                return Fl("std::pow(" + D(a) + ", " + D(b) + ")");
             case OP_BAND: case OP_BOR: case OP_BXOR:
                 if (fl) nope(at, "operator bitowy na liczbach zmiennoprzecinkowych");
                 return Ex{"(" + I(a) + (op == OP_BAND ? " & " : op == OP_BOR ? " | " : " ^ ") + I(b) + ")", JT::I64};
@@ -445,7 +493,61 @@ struct Gen {
         nope(cal, "wywołanie tego rodzaju (metoda obiektu / wyrażenie)");
     }
 
+    // ---- kernele: funkcje modułu gpu
+    int64_t constInt(const std::string& s, Node* at) {
+        if (!s.empty() && s.find_first_not_of("0123456789") == std::string::npos && s.size() < 10) return std::stoll(s);
+        EnvRef where;
+        Value v;
+        if (!findOuter(intern(s), where, v) || !v.isInt()) nope(at, "rozmiar gpu.shared musi być stałą całkowitą");
+        return v.i;
+    }
+    Ex shared(Node* e) {              // gpu.shared<f32, 256>(): pamięć wspólna wątków jednego bloku
+        auto& ta = e->a->type->args;
+        JT t = ta.size() == 2 && ta[0]->alts.empty() ? bufType(ta[0]->name) : JT::None;
+        if (t == JT::None || !e->list.empty()) nope(e, "gpu.shared<T, N>() — T: f32, f64, i32, i64, u8; N: stała");
+        int64_t n = constInt(ta[1]->name, e);
+        if (n < 1 || n > 65536) nope(e, "rozmiar gpu.shared (od 1 do 65536)");
+        std::string s = fresh("sh"), el = std::string(ctype(t)).substr(6);
+        el.pop_back();
+        line("static __shared__ " + el + " " + s + "[" + std::to_string(n) + "];");
+        return Ex{std::string(ctype(t)) + "{" + s + ", " + std::to_string(n) + "}", t};
+    }
+    Ex gpuCall(const std::string& n, const std::vector<Node*>& argn, Node* e) {
+        if (n == "sync_threads") { if (!argn.empty()) nope(e, "argumenty gpu.sync_threads()"); return Ex{"__syncthreads()", JT::Void}; }
+        if (n == "global_id" || n == "local_id" || n == "block_id" || n == "block_size" || n == "grid_size") {
+            int64_t d = 0;
+            if (argn.size() > 1 || (argn.size() == 1 && argn[0]->k != NK::Int)) nope(e, "gpu." + n + "(): wymiar musi być literałem 0, 1 lub 2");
+            if (argn.size() == 1) d = argn[0]->ival;
+            if (d < 0 || d > 2) nope(e, "gpu." + n + "(): wymiar musi być literałem 0, 1 lub 2");
+            std::string x(1, "xyz"[d]);
+            if (n == "global_id") return Ex{"((int64_t)blockIdx." + x + " * blockDim." + x + " + threadIdx." + x + ")", JT::I64};
+            const char* v = n == "local_id" ? "threadIdx." : n == "block_id" ? "blockIdx." : n == "block_size" ? "blockDim." : "gridDim.";
+            return Ex{"((int64_t)" + (v + x) + ")", JT::I64};
+        }
+        if (n == "atomic_add" || n == "atomic_min" || n == "atomic_max") {
+            if (argn.size() != 3) nope(e, "gpu." + n + "(bufor, indeks, wartość)");
+            Ex b = expr(argn[0]), i = conv(expr(argn[1]), JT::I64, e), v = expr(argn[2]);
+            if (b.t == JT::None || v.t == JT::None) return Ex{"0", JT::None};
+            if (!isBuf(b.t) || b.t == JT::BufU8) nope(e, "gpu." + n + "() działa na buforach f32, f64, i32 i i64");
+            JT et = bufElem(b.t);
+            std::string val = conv(v, et, e).c;
+            if (b.t == JT::BufI32) val = "(int)ax_rng(" + val + ", " + ilit(INT32_MIN) + ", " + ilit(INT32_MAX) + ", \"i32\")";
+            std::string c = "ax_" + n + "(&ax_el(" + b.c + ", " + i.c + "), " + val + ")";
+            return Ex{b.t == JT::BufI32 ? "(int64_t)" + c : c, et};
+        }
+        nope(e, "funkcja gpu." + n + "()");
+    }
+
     Ex call(Node* e) {
+        if (e->a->k == NK::GenericInst) {
+            Node* c = e->a->a;
+            if (tu.gpu && c->k == NK::Attr && c->a->k == NK::Name && nameOf(c->a->name) == "gpu" && !lookup(c->a->name) && nameOf(c->name) == "shared") return shared(e);
+            nope(e, "wywołanie z argumentami typu");
+        }
+        if (tu.gpu && e->a->k == NK::Name && nameOf(e->a->name) == "f32" && !lookup(e->a->name)) {
+            if (e->list.size() != 1 || e->list[0]->k != NK::ArgPos) nope(e, "argumenty f32()");
+            return conv(expr(e->list[0]->a), JT::F32, e);
+        }
         Value fv = resolveCallee(e->a);
         std::vector<Node*> argn;
         for (Node* a : e->list) {
@@ -455,8 +557,16 @@ struct Gen {
         std::string name;
         if (isKind(fv, Kind::Class)) name = as<ClassObj>(fv)->name;
         else if (isKind(fv, Kind::Builtin)) {
+            if (FunctionObj* cf = cudaFunction(fv)) {
+                if (!tu.gpu) nope(e, "wywołanie funkcji @cuda '" + cf->decl->name + "' (kernel uruchamia się przez cuda.launch)");
+                return userCall(cf, argn, e);
+            }
             if (JitEntry* je = entryOf(fv)) return userCall(entryFunction(je), argn, e);
             name = as<BuiltinObj>(fv)->name;
+            if (name.compare(0, 4, "gpu.") == 0) {
+                if (!tu.gpu) nope(e, name + "() poza kernelem @cuda");
+                return gpuCall(name.substr(4), argn, e);
+            }
         } else if (isKind(fv, Kind::Function)) return userCall(as<FunctionObj>(fv), argn, e);
         else nope(e, "wywołanie obiektu typu " + tu.I.typeName(fv));
         return intrinsic(name, argn, e);
@@ -469,6 +579,7 @@ struct Gen {
         for (Node* a : argn) { args.push_back(expr(a)); types.push_back(args.back().t); }
         for (JT t : types) if (t == JT::None) return Ex{"0", JT::None};   // typy jeszcze nieustalone (kolejne przejście)
         Fn* callee = tu.instance(f->decl, f->closure, types, e);
+        fn.calls.insert(callee);
         std::string c = callee->cname + "(ctx, G";
         for (size_t i = 0; i < args.size(); i++) c += ", " + conv(args[i], callee->pt[i], e).c;
         c += ")";
@@ -478,33 +589,37 @@ struct Gen {
     Ex intrinsic(const std::string& n, const std::vector<Node*>& argn, Node* e) {
         auto need = [&](size_t lo, size_t hi) { if (argn.size() < lo || argn.size() > hi) nope(e, "liczba argumentów " + n + "()"); };
         auto num = [&](size_t i) { Ex x = expr(argn[i]); if (x.t != JT::None && !isNum(x.t)) nope(e, "argument " + n + "() musi być liczbą"); return x; };
-        auto D = [&](const Ex& x) { return x.t == JT::F64 ? x.c : "(double)(" + x.c + ")"; };
+        auto D = [&](const Ex& x) { return x.t == JT::F64 || x.t == JT::F32 ? x.c : "(double)(" + x.c + ")"; };
+        auto FT = [](const Ex& x) { return x.t == JT::F32 ? JT::F32 : JT::F64; };       // sqrt(f32) -> f32
         static const std::map<std::string, const char*> f1 = {
             {"sqrt", "ax_sqrt"}, {"sin", "std::sin"}, {"cos", "std::cos"}, {"tan", "std::tan"}, {"asin", "std::asin"}, {"acos", "std::acos"},
             {"atan", "std::atan"}, {"sinh", "std::sinh"}, {"cosh", "std::cosh"}, {"tanh", "std::tanh"}, {"exp", "std::exp"},
             {"log10", "ax_log10"}, {"log2", "ax_log2"}, {"fabs", "std::fabs"}};
         auto it = f1.find(n);
-        if (it != f1.end()) { need(1, 1); Ex x = num(0); return Ex{std::string(it->second) + "(" + D(x) + ")", JT::F64}; }
+        if (it != f1.end()) { need(1, 1); Ex x = num(0); return Ex{std::string(it->second) + "(" + D(x) + ")", FT(x)}; }
         if (n == "log") {
             need(1, 2);
             Ex x = num(0);
-            if (argn.size() == 2) { Ex b = num(1); return Ex{"(ax_log(" + D(x) + ") / ax_log(" + D(b) + "))", JT::F64}; }
-            return Ex{"ax_log(" + D(x) + ")", JT::F64};
+            if (argn.size() == 2) { Ex b = num(1); return arith(OP_DIV, Ex{"ax_log(" + D(x) + ")", FT(x)}, Ex{"ax_log(" + D(b) + ")", FT(b)}, e); }
+            return Ex{"ax_log(" + D(x) + ")", FT(x)};
         }
         if (n == "floor" || n == "ceil" || n == "trunc") {
             need(1, 1);
             Ex x = num(0);
-            if (x.t != JT::F64) return conv(x, JT::I64, e);
+            if (!isFlt(x.t)) return conv(x, JT::I64, e);
             return Ex{"ax_f2i(std::" + n + "(" + x.c + "))", JT::I64};
         }
         if (n == "isnan" || n == "isinf" || n == "isfinite") { need(1, 1); Ex x = num(0); return Ex{"std::" + n + "(" + D(x) + ")", JT::Bool}; }
         if (n == "degrees") { need(1, 1); Ex x = num(0); return Ex{"(" + D(x) + " * 180.0 / 3.14159265358979323846)", JT::F64}; }
         if (n == "radians") { need(1, 1); Ex x = num(0); return Ex{"(" + D(x) + " * 3.14159265358979323846 / 180.0)", JT::F64}; }
-        if (n == "atan2" || n == "hypot" || n == "pow") { need(2, 2); Ex a = num(0), b = num(1); return Ex{"std::" + n + "(" + D(a) + ", " + D(b) + ")", JT::F64}; }
+        if (n == "atan2" || n == "hypot" || n == "pow") { need(2, 2); Ex a = num(0), b = num(1);
+            if (a.t != JT::None && b.t != JT::None && isFlt(unifyEx(a, b, e))) { JT t = unifyEx(a, b, e); return Ex{"std::" + n + "(" + conv(a, t, e).c + ", " + conv(b, t, e).c + ")", t}; }
+            return Ex{"std::" + n + "(" + D(a) + ", " + D(b) + ")", JT::F64};
+        }
         if (n == "abs") {
             need(1, 1);
             Ex x = num(0);
-            if (x.t == JT::F64) return Ex{"std::fabs(" + x.c + ")", JT::F64};
+            if (isFlt(x.t)) return Ex{"std::fabs(" + x.c + ")", x.t};
             std::string t = fresh("t");
             return Ex{"([&]{ int64_t " + t + " = " + conv(x, JT::I64, e).c + "; return " + t + " < 0 ? -" + t + " : " + t + "; }())", x.t == JT::None ? JT::None : JT::I64};
         }
@@ -514,7 +629,7 @@ struct Gen {
             for (size_t i = 1; i < argn.size(); i++) {
                 Ex b = num(i);
                 if (acc.t == JT::None || b.t == JT::None) { acc.t = JT::None; continue; }
-                JT t = unify(acc.t == JT::Bool ? JT::I64 : acc.t, b.t == JT::Bool ? JT::I64 : b.t, e);
+                JT t = acc.t == JT::Bool && b.t == JT::Bool ? JT::I64 : unifyEx(acc, b, e);
                 std::string x = fresh("t"), y = fresh("t");
                 acc = Ex{"([&]{ " + std::string(ctype(t)) + " " + x + " = " + conv(acc, t, e).c + ", " + y + " = " + conv(b, t, e).c + "; return " + y +
                          (n == "min" ? " < " : " > ") + x + " ? " + y + " : " + x + "; }())", t};
@@ -524,20 +639,21 @@ struct Gen {
         if (n == "int") {
             need(1, 1);
             Ex x = num(0);
-            if (x.t == JT::F64) return Ex{"ax_f2i(std::trunc(" + x.c + "))", JT::I64};
+            if (isFlt(x.t)) return Ex{"ax_f2i(std::trunc(" + x.c + "))", JT::I64};
             return conv(x, JT::I64, e);
         }
-        if (n == "float") { need(1, 1); Ex x = num(0); return x.t == JT::None ? x : Ex{D(x), JT::F64}; }
+        if (n == "float") { need(1, 1); Ex x = num(0); return x.t == JT::None ? x : conv(x, JT::F64, e); }
         if (n == "bool") { need(1, 1); Ex x = num(0); return x.t == JT::None ? x : Ex{truthy(x, e), JT::Bool}; }
         if (n == "len") {
             need(1, 1);
             Ex x = expr(argn[0]);
             if (x.t == JT::Mat) return Ex{"ax_len(" + x.c + ")", JT::I64};
-            if (x.t == JT::ArrF || x.t == JT::ArrI) return Ex{x.c + ".n", JT::I64};
+            if (x.t == JT::ArrF || x.t == JT::ArrI || isBuf(x.t)) return Ex{x.c + ".n", JT::I64};
             if (x.t == JT::None) return Ex{"0", JT::None};
             nope(e, "len() liczby");
         }
         if (n == "zeros" || n == "ones") {
+            if (tu.gpu) nope(e, n + "(): kernel nie tworzy macierzy — bufor przekaż jako parametr");
             need(1, 2);
             if (parDepth >= 0) nope(e, n + "() wewnątrz parallel for");
             Ex r = conv(num(0), JT::I64, e);
@@ -556,7 +672,8 @@ struct Gen {
         nope(e, "funkcja '" + n + "' (w @jit dostępne: funkcje matematyczne, abs, min, max, len, int, float, zeros, ones, assert oraz funkcje typowane)");
     }
 
-    Ex index(Node* e) {
+    Rng elemRg;                              // zakres elementu bufora z ostatniego index() (zapis do i32 / u8)
+    Ex index(Node* e, bool asTarget = false) {
         Ex base = expr(e->a);
         for (Node* k : e->list) if (k->k == NK::Slice) nope(e, "wycinki w @jit");
         if (base.t == JT::None) { for (Node* k : e->list) expr(k); return Ex{"0", JT::None}; }
@@ -573,6 +690,16 @@ struct Gen {
             Ex i = conv(expr(e->list[0]), JT::I64, e);
             return Ex{"ax_el(" + base.c + ", " + i.c + ")", base.t == JT::ArrF ? JT::F64 : JT::I64};
         }
+        if (isBuf(base.t)) {
+            if (e->list.size() != 1) nope(e, "bufor ma jeden indeks");
+            Ex i = conv(expr(e->list[0]), JT::I64, e);
+            std::string c = "ax_el(" + base.c + ", " + i.c + ")";
+            JT el = bufElem(base.t);
+            elemRg = Rng();
+            if (base.t == JT::BufI32) { elemRg.on = true; elemRg.lo = INT32_MIN; elemRg.hi = INT32_MAX; elemRg.name = "i32"; }
+            if (base.t == JT::BufU8) { elemRg.on = true; elemRg.lo = 0; elemRg.hi = 255; elemRg.name = "u8"; }
+            return Ex{el == JT::I64 && !asTarget ? "(int64_t)" + c : c, el};
+        }
         nope(e, "indeksowanie liczby");
     }
 
@@ -588,8 +715,8 @@ struct Gen {
                 return Ex{ilit(e->ival), JT::I64, true, e->ival};
             case NK::Float:
                 if (e->s == "i") nope(e, "liczby zespolone w @jit");
-                if (e->s == "f32" || e->s == "f16" || e->s == "bf16") return Ex{flit((double)(float)e->fval), JT::F64};
-                return Ex{flit(e->fval), JT::F64};
+                if (e->s == "f32" || e->s == "f16" || e->s == "bf16") return Ex{flit((double)(float)e->fval), tu.gpu && e->s == "f32" ? JT::F32 : JT::F64};
+                { Ex x{flit(e->fval), JT::F64}; x.weak = tu.gpu; return x; }
             case NK::True: return Ex{"true", JT::Bool};
             case NK::False: return Ex{"false", JT::Bool};
             case NK::Name: return nameRef(e);
@@ -598,9 +725,9 @@ struct Gen {
                 Ex a = expr(e->a);
                 if (a.t == JT::None) return a;
                 if (!isNum(a.t)) nope(e, "operator jednoargumentowy na macierzy / liście");
-                if (e->op == OP_NEG) return a.t == JT::Bool ? Ex{"(-(int64_t)(" + a.c + "))", JT::I64} : Ex{"(-" + a.c + ")", a.t};
+                if (e->op == OP_NEG) return a.t == JT::Bool ? Ex{"(-(int64_t)(" + a.c + "))", JT::I64} : Ex{"(-" + a.c + ")", a.t, false, 0, a.weak};
                 if (e->op == OP_POS) return a.t == JT::Bool ? conv(a, JT::I64, e) : a;
-                if (a.t == JT::F64) nope(e, "operator '~' na liczbie zmiennoprzecinkowej");
+                if (isFlt(a.t)) nope(e, "operator '~' na liczbie zmiennoprzecinkowej");
                 return Ex{"(~" + conv(a, JT::I64, e).c + ")", JT::I64};
             }
             case NK::Not: { Ex a = expr(e->a, true); return Ex{"(!" + truthy(a, e) + ")", JT::Bool}; }
@@ -620,15 +747,15 @@ struct Gen {
                     if (x.t == JT::None) return Ex{"false", JT::Bool};
                     std::string t = fresh("t");
                     c += std::string("const ") + ctype(x.t) + " " + t + " = " + x.c + "; ";
-                    if (i > 0) c += "if (!" + arith(e->names[i - 1], ops.back(), Ex{t, x.t}, e).c + ") return false; ";
-                    ops.push_back(Ex{t, x.t});
+                    if (i > 0) c += "if (!" + arith(e->names[i - 1], ops.back(), Ex{t, x.t, false, 0, x.weak}, e).c + ") return false; ";
+                    ops.push_back(Ex{t, x.t, false, 0, x.weak});
                 }
                 return Ex{c + "return true; }())", JT::Bool};
             }
             case NK::Binary: return arith(e->op, expr(e->a), expr(e->b), e);
             case NK::Ternary: {
                 Ex c = expr(e->b, true), a = expr(e->a), b = expr(e->c);
-                JT t = unify(a.t, b.t, e);
+                JT t = unifyEx(a, b, e);
                 if (t == JT::None) return Ex{"0", JT::None};
                 return Ex{"(" + truthy(c, e) + " ? " + conv(a, t, e).c + " : " + conv(b, t, e).c + ")", t};
             }
@@ -642,7 +769,7 @@ struct Gen {
                     if (findOuter(e->a->name, where, m) && isKind(m, Kind::Module)) {
                         auto* mod = as<ModuleObj>(m);
                         auto it = mod->natives.find(e->name);
-                        if (it != mod->natives.end() && it->second.isFloat()) return Ex{flit(it->second.f), JT::F64};
+                        if (it != mod->natives.end() && it->second.isFloat()) return Ex{flit(it->second.f), JT::F64, false, 0, tu.gpu};
                         if (it != mod->natives.end() && it->second.isInt()) return Ex{ilit(it->second.i), JT::I64};
                         nope(e, "atrybut modułu '" + nameOf(e->name) + "'");
                     }
@@ -671,7 +798,7 @@ struct Gen {
             nope(at, "zapis do zmiennej współdzielonej '" + nameOf(name) + "' w parallel for (użyj reduce(...) albo zapisu do elementu macierzy)");
         if (v->fixed) rhs = conv(rhs, v->t, at);
         else {
-            JT nt = unify(v->t, rhs.t, at);
+            JT nt = v->t == JT::F32 && rhs.weak ? JT::F32 : unify(v->t, rhs.t, at);
             if (nt != v->t) { v->t = nt; tu.changed = true; }
         }
         if (v->t == JT::None) { if (!dry) nope(at, "nie można ustalić typu zmiennej '" + nameOf(name) + "'"); return; }
@@ -680,7 +807,8 @@ struct Gen {
     }
 
     std::string lvalue(Node* t, JT& elem) {
-        Ex x = index(t);
+        elemRg = Rng();
+        Ex x = index(t, true);
         elem = x.t;
         return x.c;
     }
@@ -691,7 +819,7 @@ struct Gen {
             JT et;
             std::string lv = lvalue(t, et);
             if (et == JT::None || rhs.t == JT::None) return;
-            line(lv + " = " + conv(rhs, et, t).c + ";");
+            line(lv + " = " + withRange(conv(rhs, et, t).c, et, elemRg) + ";");
             return;
         }
         nope(t, "cel przypisania (w @jit: zmienna albo element macierzy / listy)");
@@ -713,7 +841,7 @@ struct Gen {
             if (!it->flag) nope(at, "zakres bez końca");
             for (auto* x : {&a, &b, &s}) if (x->t != JT::None && !isNum(x->t)) nope(at, "granice zakresu muszą być liczbami");
             std::string lo = fresh("lo"), st = fresh("st"), n = fresh("n");
-            if (a.t == JT::F64 || b.t == JT::F64 || s.t == JT::F64) {
+            if (isFlt(a.t) || isFlt(b.t) || isFlt(s.t)) {
                 std::string hi = fresh("hi");
                 line("const double " + lo + " = " + conv(a, JT::F64, at).c + ", " + hi + " = " + conv(b, JT::F64, at).c + ", " + st + " = " + conv(s, JT::F64, at).c + ";");
                 line("const int64_t " + n + " = ax_frange_n(" + lo + ", " + hi + ", " + st + ");");
@@ -738,10 +866,10 @@ struct Gen {
             return r;
         }
         Ex x = expr(it);
-        if (x.t == JT::ArrF || x.t == JT::ArrI) {
+        if (x.t == JT::ArrF || x.t == JT::ArrI || isBuf(x.t)) {
             std::string a = fresh("arr");
             line(std::string("const ") + ctype(x.t) + " " + a + " = " + x.c + ";");
-            r.isArr = true; r.arr = a; r.n = a + ".n"; r.elem = x.t == JT::ArrF ? JT::F64 : JT::I64;
+            r.isArr = true; r.arr = a; r.n = a + ".n"; r.elem = isBuf(x.t) ? bufElem(x.t) : x.t == JT::ArrF ? JT::F64 : JT::I64;
             return r;
         }
         if (x.t == JT::None) { r.n = "0"; r.lo = "0"; r.st = "1"; r.elem = JT::None; return r; }
@@ -777,6 +905,7 @@ struct Gen {
             line("}");
         } else {
             // parallel for: iteracje rozdzielane na wątki; zmienne redukcji mają kopie na wątek
+            if (tu.gpu) nope(s, "parallel for w kernelu (równoległość wyznaczają grid i block w cuda.launch)");
             if (parDepth >= 0) nope(s, "zagnieżdżone parallel for");
             tu.parallel = true;
             std::string T = fresh("T");
@@ -898,10 +1027,11 @@ struct Gen {
                 if (s->a->k == NK::Index) {
                     JT et;
                     std::string lv = lvalue(s->a, et);
+                    const Rng rg = elemRg;
                     Ex rhs = expr(s->b);
                     if (et == JT::None || rhs.t == JT::None) return;
                     std::string r = fresh("ref");
-                    line("{ auto& " + r + " = " + lv + "; " + r + " = " + conv(arith(s->op, Ex{r, et}, rhs, s), et, s).c + "; }");
+                    line("{ auto& " + r + " = " + lv + "; " + r + " = " + withRange(conv(arith(s->op, Ex{rg.on ? "(int64_t)" + r : r, et}, rhs, s), et, s).c, et, rg) + "; }");
                     return;
                 }
                 nope(s, "cel przypisania złożonego");
@@ -909,15 +1039,15 @@ struct Gen {
             case NK::Decl: {
                 JT t = JT::None;
                 Rng rg;
-                if (!typeFromNode(s->type, t, rg)) nope(s, "typ zmiennej '" + nameOf(s->name) + "' (w @jit: liczby, bool, Matrix)");
+                if (!tu.typeOf(s->type, t, rg)) nope(s, "typ zmiennej '" + nameOf(s->name) + "' (w @jit: liczby, bool, Matrix)");
                 if (t == JT::ArrF || t == JT::ArrI) nope(s, "lokalna lista w @jit (listy tylko jako parametry)");
                 Ex init;
                 bool has = s->a != nullptr;
                 if (has) init = conv(expr(s->a), t, s);
-                else if (t == JT::Mat) nope(s, "deklaracja macierzy bez wartości");
+                else if (t == JT::Mat || isBuf(t)) nope(s, "deklaracja macierzy bez wartości");
                 LVar* v = declare(s, s->name);
                 v->t = t; v->rg = rg; v->fixed = true;
-                line(std::string(ctype(t)) + " " + v->c + " = " + (has ? withRange(init.c, t, rg) : std::string(t == JT::F64 ? "0.0" : t == JT::Bool ? "false" : "0")) + ";");
+                line(std::string(ctype(t)) + " " + v->c + " = " + (has ? withRange(init.c, t, rg) : std::string(isFlt(t) ? "0.0" : t == JT::Bool ? "false" : "0")) + ";");
                 return;
             }
             case NK::Return: {
@@ -1018,8 +1148,8 @@ struct Gen {
     }
 };
 
-std::string signature(const Fn& f) {
-    std::string s = std::string(f.forceInline ? "AX_INLINE " : "static ") + ctype(f.ret) + " " + f.cname + "(AxCtx* ctx, const AxVal* G";
+std::string signature(const Fn& f, bool gpu = false) {
+    std::string s = std::string(f.forceInline ? "AX_INLINE " : gpu ? "static __device__ " : "static ") + ctype(f.ret) + " " + f.cname + "(AxCtx* ctx, const AxVal* G";
     for (size_t i = 0; i < f.pt.size(); i++) s += std::string(", ") + ctype(f.pt[i]) + " p" + std::to_string(i);
     return s + ")";
 }
@@ -1041,6 +1171,168 @@ void generate(TU& tu) {
     }
 }
 
+// ======================================================================= kernele @cuda
+// Bez nagłówków: źródło kompiluje NVRTC. Funkcje arytmetyczne pochodzą z kPrelude1 (te same reguły co @jit).
+// ax_throw zapisuje pierwszy błąd w zmiennej ax_errv i kończy wątek (instrukcja PTX `exit` zwalnia też bariery);
+// po zakończeniu kernela cuda.cpp zamienia go na wyjątek.
+const char* kCudaPrelude = R"AXP(
+#define int64_t long long
+#define uint64_t unsigned long long
+#define AX_INLINE static __forceinline__ __device__
+#define std axm
+#define HUGE_VAL (__longlong_as_double(0x7ff0000000000000LL))
+struct AxCtx {};
+union AxVal { int64_t i; double f; };
+template <class T> struct AxBuf { T* p; int64_t n; };
+struct AxErrDev { int kind; int pad; int64_t a, b, tid[3]; char msg[208]; };
+extern "C" { __device__ AxErrDev ax_errv; }
+[[noreturn]] static __device__ __noinline__ void ax_throw(int kind, const char* m, int64_t a = 0, int64_t b = 0, const char* tail = "") {
+    if (atomicCAS(&ax_errv.kind, 0, kind) == 0) {
+        int k = 0;
+        for (; k < 207 && m[k]; k++) ax_errv.msg[k] = m[k];
+        for (int j = 0; k < 207 && tail[j]; k++, j++) ax_errv.msg[k] = tail[j];
+        ax_errv.msg[k] = 0;
+        ax_errv.a = a; ax_errv.b = b;
+        ax_errv.tid[0] = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+        ax_errv.tid[1] = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+        ax_errv.tid[2] = (int64_t)blockIdx.z * blockDim.z + threadIdx.z;
+    }
+    asm volatile("exit;");
+    __builtin_unreachable();
+}
+namespace axm {
+#define AX_M1(n) static __forceinline__ __device__ double n(double x) { return ::n(x); } static __forceinline__ __device__ float n(float x) { return ::n##f(x); }
+#define AX_M2(n) static __forceinline__ __device__ double n(double x, double y) { return ::n(x, y); } static __forceinline__ __device__ float n(float x, float y) { return ::n##f(x, y); }
+AX_M1(sin) AX_M1(cos) AX_M1(tan) AX_M1(asin) AX_M1(acos) AX_M1(atan) AX_M1(sinh) AX_M1(cosh) AX_M1(tanh) AX_M1(exp)
+AX_M1(sqrt) AX_M1(log) AX_M1(log10) AX_M1(log2) AX_M1(fabs) AX_M1(floor) AX_M1(ceil) AX_M1(trunc)
+AX_M2(pow) AX_M2(atan2) AX_M2(hypot) AX_M2(fmod) AX_M2(fmax)
+static __forceinline__ __device__ double nan(const char*) { return __longlong_as_double(0x7ff8000000000000LL); }
+template <class T> static __forceinline__ __device__ bool isnan(T x) { return x != x; }
+template <class T> static __forceinline__ __device__ bool isinf(T x) { return x == x && x - x != x - x; }
+template <class T> static __forceinline__ __device__ bool isfinite(T x) { return x - x == x - x; }
+}
+)AXP";
+const char* kCudaPrelude2 = R"AXP(
+static __forceinline__ __device__ float ax_div(float a, float b) { if (b == 0) ax_throw(1, "dzielenie przez zero"); return a / b; }
+static __forceinline__ __device__ float ax_ffloordiv(float a, float b) { if (b == 0) ax_throw(1, "dzielenie całkowite przez zero"); return ::floorf(a / b); }
+static __forceinline__ __device__ float ax_fmod(float a, float b) { if (b == 0) ax_throw(1, "modulo przez zero"); float m = ::fmodf(a, b); if (m != 0 && ((m < 0) != (b < 0))) m += b; return m; }
+static __forceinline__ __device__ float ax_sqrt(float x) { if (x < 0) ax_throw(3, "sqrt() z liczby ujemnej (w kernelu @cuda nie ma liczb zespolonych)"); return ::sqrtf(x); }
+static __forceinline__ __device__ float ax_log(float x) { if (x <= 0) ax_throw(3, "log() z liczby niedodatniej"); return ::logf(x); }
+static __forceinline__ __device__ float ax_log10(float x) { if (x <= 0) ax_throw(3, "log10() z liczby niedodatniej"); return ::log10f(x); }
+static __forceinline__ __device__ float ax_log2(float x) { if (x <= 0) ax_throw(3, "log2() z liczby niedodatniej"); return ::log2f(x); }
+static __forceinline__ __device__ int64_t ax_f2i(float x) { if (!(x > -9.2e18f && x < 9.2e18f)) ax_throw(4, "liczba poza zakresem i64"); return (int64_t)x; }
+#ifndef AX_NOCHECK
+template <class T> static __forceinline__ __device__ T& ax_el(const AxBuf<T>& a, int64_t i) { const int64_t k = i < 0 ? i + a.n : i; if ((uint64_t)k >= (uint64_t)a.n) ax_throw(2, "indeks bufora %lld poza zakresem (długość %lld)", i, a.n); return a.p[k]; }
+#else
+template <class T> static __forceinline__ __device__ T& ax_el(const AxBuf<T>& a, int64_t i) { return a.p[i < 0 ? i + a.n : i]; }
+#endif
+static __forceinline__ __device__ int64_t ax_rng(int64_t v, int64_t lo, int64_t hi, const char* tn) { if (v < lo || v > hi) ax_throw(4, "wartość %lld poza zakresem typu ", v, 0, tn); return v; }
+static __forceinline__ __device__ int ax_atomic_add(int* p, int v) { return atomicAdd(p, v); }
+static __forceinline__ __device__ int64_t ax_atomic_add(int64_t* p, int64_t v) { return (int64_t)atomicAdd((uint64_t*)p, (uint64_t)v); }
+static __forceinline__ __device__ float ax_atomic_add(float* p, float v) { return atomicAdd(p, v); }
+static __forceinline__ __device__ double ax_atomic_add(double* p, double v) { return atomicAdd(p, v); }
+static __forceinline__ __device__ int ax_bits(float x) { return __float_as_int(x); }
+static __forceinline__ __device__ int64_t ax_bits(double x) { return __double_as_longlong(x); }
+static __forceinline__ __device__ float ax_real(int x) { return __int_as_float(x); }
+static __forceinline__ __device__ double ax_real(int64_t x) { return __longlong_as_double(x); }
+static __forceinline__ __device__ int ax_cas(int* p, int o, int n) { return atomicCAS(p, o, n); }
+static __forceinline__ __device__ int64_t ax_cas(int64_t* p, int64_t o, int64_t n) { return (int64_t)atomicCAS((uint64_t*)p, (uint64_t)o, (uint64_t)n); }
+template <bool Min, class B, class T> static __device__ T ax_atomic_sel(T* p, T v) {
+    B* q = (B*)p;
+    B old = *(volatile B*)q;
+    for (;;) {
+        const T cur = ax_real(old);
+        if (!(Min ? v < cur : v > cur)) return cur;
+        const B seen = ax_cas(q, old, ax_bits(v));
+        if (seen == old) return cur;
+        old = seen;
+    }
+}
+static __forceinline__ __device__ int ax_atomic_min(int* p, int v) { return atomicMin(p, v); }
+static __forceinline__ __device__ int ax_atomic_max(int* p, int v) { return atomicMax(p, v); }
+static __forceinline__ __device__ int64_t ax_atomic_min(int64_t* p, int64_t v) { return atomicMin(p, v); }
+static __forceinline__ __device__ int64_t ax_atomic_max(int64_t* p, int64_t v) { return atomicMax(p, v); }
+static __device__ float ax_atomic_min(float* p, float v) { return ax_atomic_sel<true, int>(p, v); }
+static __device__ float ax_atomic_max(float* p, float v) { return ax_atomic_sel<false, int>(p, v); }
+static __device__ double ax_atomic_min(double* p, double v) { return ax_atomic_sel<true, int64_t>(p, v); }
+static __device__ double ax_atomic_max(double* p, double v) { return ax_atomic_sel<false, int64_t>(p, v); }
+)AXP";
+
+GT gtOf(JT t) {
+    switch (t) {
+        case JT::Bool: return GT::Bool;
+        case JT::I64: return GT::I64;
+        case JT::F32: return GT::F32;
+        case JT::F64: return GT::F64;
+        case JT::BufF32: return GT::BufF32;
+        case JT::BufF64: return GT::BufF64;
+        case JT::BufI32: return GT::BufI32;
+        case JT::BufI64: return GT::BufI64;
+        default: return GT::BufU8;
+    }
+}
+void replaceAll(std::string& s, const std::string& a, const std::string& b) {
+    for (size_t p = 0; (p = s.find(a, p)) != std::string::npos; p += b.size()) s.replace(p, a.size(), b);
+}
+void noRecursion(Fn* f, std::set<Fn*>& path, std::set<Fn*>& done) {
+    if (done.count(f)) return;
+    if (!path.insert(f).second) nope(f->d->body, "rekurencja (funkcja '" + f->d->name + "')");
+    for (Fn* c : f->calls) noRecursion(c, path, done);
+    path.erase(f);
+    done.insert(f);
+}
+}   // namespace
+
+bool cudaTranslate(Interp& I, FunctionObj* f, bool check, CudaUnit& out, std::string& why) {
+    FuncDecl* d = f->decl;
+    try {
+        TU tu(I);
+        tu.gpu = true;
+        tu.check = check;
+        std::vector<JT> types;
+        for (auto& p : d->params) {
+            JT t = JT::None;
+            Rng rg;
+            if (!p.type) nope(d->body, "parametr '" + nameOf(p.name) + "' nie ma typu (liczby, bool, buffer<T>)");
+            if (!gpuType(p.type, t, rg)) nope(d->body, "typ parametru '" + nameOf(p.name) + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>)");
+            types.push_back(t);
+        }
+        Fn* root = tu.instance(d, f->closure, types, d->body);
+        generate(tu);
+        if (root->ret != JT::Void) nope(d->body, "kernel nie może zwracać wartości — wynik zapisz do bufora (mut)");
+        std::set<Fn*> path, done;
+        noRecursion(root, path, done);
+        std::string pre = kPrelude1;
+        pre = pre.substr(pre.find("static inline double ax_div("));
+        const size_t rng = pre.find("static inline int64_t ax_rng(");
+        if (rng != std::string::npos) pre.erase(rng, pre.find('\n', rng) + 1 - rng);      // zgłasza błąd inaczej (kCudaPrelude2)
+        replaceAll(pre, "static inline", "static __forceinline__ __device__");
+        std::string s = "// Axiom @cuda: " + d->name + "\n";
+        if (!check) s += "#define AX_NOCHECK\n";
+        s += kCudaPrelude + pre + kCudaPrelude2;
+        for (auto& g : tu.fns) s += signature(*g, true) + ";\n";
+        for (auto& g : tu.fns) s += signature(*g, true) + " {\n" + g->body + "}\n";
+        s += "struct AxG { AxVal v[" + std::to_string(std::max<size_t>(1, tu.globals.size())) + "]; };\n";
+        s += "extern \"C\" __global__ void axk(AxG g";
+        for (size_t i = 0; i < root->pt.size(); i++) s += std::string(", ") + ctype(root->pt[i]) + " a" + std::to_string(i);
+        s += ") {\n    " + root->cname + "(nullptr, g.v";
+        for (size_t i = 0; i < root->pt.size(); i++) s += ", a" + std::to_string(i);
+        s += ");\n}\n";
+        replaceAll(s, "@jit", "@cuda");
+        out.src = s;
+        for (JT t : root->pt) out.params.push_back(gtOf(t));
+        for (auto& g : tu.globals) out.globals.push_back(CudaGlobal{g.env, g.name, gtOf(g.t)});
+        return true;
+    } catch (NotCompilable& nc) {
+        why = nc.why;
+        replaceAll(why, "@jit", "@cuda");
+        replaceAll(why, "float, zeros, ones, assert", "float, f32, assert, moduł gpu");
+        if (nc.line) why += " (linia " + std::to_string(nc.line) + ")";
+    }
+    return false;
+}
+
+namespace {
 // ======================================================================= kompilator systemowy i pamięć podręczna
 std::string toUtf8(const fs::path& p) { auto u = p.u8string(); return std::string(u.begin(), u.end()); }
 
@@ -1627,6 +1919,7 @@ Value jitDecorator(Interp& I, Value self, Args& a) {
 Value jitStatus(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "jit_status");
     JitEntry* e = entryOf(a.pos[0]);
+    if (cudaFunction(a.pos[0])) return mkStr("cuda: kernel uruchamiany przez cuda.launch");
     if (!e) return mkStr("interpreter: funkcja bez @jit");
     return mkStr(e->lastStatus);
 }

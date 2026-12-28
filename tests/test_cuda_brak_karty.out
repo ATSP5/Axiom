@@ -1,0 +1,19 @@
+funkcja 'k1' nie może działać na GPU: zmienna zewnętrzna 'T' typu str — przekaż ją jako parametr kernela (linia 6)
+funkcja 'k2' nie może działać na GPU: rekurencja (funkcja 'fakt') (linia 4)
+funkcja 'k3' nie może działać na GPU: funkcja 'print' (w @cuda dostępne: funkcje matematyczne, abs, min, max, len, int, float, f32, assert, moduł gpu oraz funkcje typowane) (linia 10)
+funkcja 'k4' nie może działać na GPU: macierz 'M' — przekaż dane jako parametr buffer<T> (linia 12)
+funkcja 'k5' nie może działać na GPU: parallel for w kernelu (równoległość wyznaczają grid i block w cuda.launch) (linia 14)
+funkcja 'k6' nie może działać na GPU: niejawna konwersja double -> int64_t (linia 16)
+true cuda: kernel uruchamiany przez cuda.launch false 0
+CUDA jest niedostępna: CUDA wyłączona (AXIOM_CUDA=0)
+buffer<str>: typ elementu musi być jednym z: f32, f64, i32, i64, u8
+buffer(n): podaj typ elementów, np. buffer<f32>(n)
+kernel @cuda 'ok' uruchamia się przez: await cuda.launch(ok, grid = ..., block = ...)(argumenty)
+gpu.global_id() działa tylko wewnątrz funkcji @cuda
+CUDA jest niedostępna: CUDA wyłączona (AXIOM_CUDA=0)
+cuda.launch: pierwszym argumentem musi być funkcja z @cuda
+cuda.launch: podaj grid (liczbę bloków), np. grid = (n + 255) // 256
+cuda.launch: grid musi być liczbą całkowitą (jest 2.5); niepełny blok: (n + block - 1) // block
+cuda.launch: grid musi być liczbą dodatnią
+kernel 'ok' oczekuje 1 argumentów, podano 0
+[exit 0]

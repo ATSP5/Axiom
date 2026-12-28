@@ -42,8 +42,8 @@ fun zle22() { x = [1]; y = move x; x.append(2); }
 fun zle23(xs = none) { if xs is none { xs = []; } xs.append(1); }
 fun zle24() { a = {1: 2}; for k in a { del a[k]; } }
 fun zle25() { a = [1]; b = [zjedz(a) for i in range(0, 2)]; }
-@cuda fun g1() { }
-@cuda(block = 2) fun g2() { }
+@cuda fun g1(x) { }
+@device class G2 { }
 
 # nazwa parametru lub zmiennej lokalnej innej funkcji nie przechwytuje zmiennej modułu
 fun ok_param(xs_mod) { return len(xs_mod); }

@@ -1,7 +1,7 @@
 // Axiom — kontrola przed uruchomieniem. Działa na drzewie składni każdego modułu, zanim wykona się jego pierwsza
 // instrukcja (axiom plik.ax, axiom test, axiom build, axiom check, serwer LSP). Każde znalezisko to błąd.
 //
-//   GPU        @cuda / @device nie mają jeszcze kompilatora: funkcja nigdy nie liczy się po cichu na CPU.
+//   GPU        @cuda / @device: czy funkcja w ogóle może być kernelem (typy parametrów, brak wyniku, zwykła funkcja).
 //   zależności funkcja, która sięga do sieci, bazy, plików, procesów, środowiska albo bibliotek natywnych — wprost
 //              lub przez inną funkcję — deklaruje to klauzulą `needs`. Liczy się samo użycie nazwy funkcji (także jako
 //              wartości), dlatego funkcja przyjmująca funkcję w parametrze nie musi niczego deklarować.
@@ -756,6 +756,13 @@ struct Scope {
             if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
             if (s.k == Sym::Class) bindArgs(e, methodsOf(s.cls, intern("__init__")), true, st, moved);
         } else ex(c, st);
+        // gpu.atomic_add(bufor, i, v) zmienia bufor; cuda.launch(kernel, ...)(argumenty) przekazuje je do parametrów kernela
+        auto builtinAttr = [&](Node* x, const char* mod) { return x && x->k == NK::Attr && x->a->k == NK::Name && nameOf(x->a->name) == mod && resolve(x->a->name).k == Sym::None; };
+        if (builtinAttr(c, "gpu") && nameOf(c->name).compare(0, 7, "atomic_") == 0 && !e->list.empty()) write(e->list[0]->a, c, "'gpu." + nameOf(c->name) + "'", st);
+        if (c->k == NK::Call && builtinAttr(c->a, "cuda") && nameOf(c->a->name) == "launch" && !c->list.empty()) {
+            Sym s = symOf(c->list[0]->a);
+            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
+        }
         for (Node* a : e->list) borrow(a->a, st);
         for (Node* a : moved) moveVar(a, st, a);
         if (nativeFree && e->list.size() == 1 && e->list[0]->a->k == NK::Name) {
@@ -901,17 +908,37 @@ struct Scope {
             (b.native == "gzip" && n == "open")) { kind = Gone::Closed; return true; }
         return false;
     }
-    void gpu(std::vector<Node*>& decs) {
+    static bool kernelType(TypeNode* t) {
+        if (!t || !t->alts.empty() || t->optional) return false;
+        static const std::set<std::string> num = {"int", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "float", "bool"};
+        static const std::set<std::string> elem = {"f32", "f64", "float", "i32", "i64", "int", "u8"};
+        if (t->name == "buffer") return t->args.size() == 1 && kernelType(t->args[0]) && elem.count(t->args[0]->name) != 0;
+        return num.count(t->name) != 0;
+    }
+    void decorators(std::vector<Node*>& decs, FuncDecl* f) {
         for (Node* d : decs) {
             Node* e = d && d->k == NK::Call ? d->a : d;
-            while (e && e->k == NK::Attr) e = e->a;
-            if (!e || e->k != NK::Name) continue;
-            std::string n = nameOf(e->name);
-            if ((n == "cuda" || n == "device" || n == "gpu") && resolve(e->name).k == Sym::None)
-                ck.issue(CheckKind::Gpu, d, "@" + n + ": Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — "
-                                            "usuń @" + n + " (interpreter) albo użyj @jit (kod natywny CPU)");
-            else ex(d, *scratch());
+            if (e && e->k == NK::Name && resolve(e->name).k == Sym::None) {
+                const std::string n = nameOf(e->name);
+                if (n == "cuda" || n == "device") kernel(d, n, f);
+            }
+            ex(d, *scratch());
         }
+    }
+    void kernel(Node* d, const std::string& n, FuncDecl* f) {
+        auto bad = [&](const std::string& m) { ck.issue(CheckKind::Gpu, d, "@" + n + ": " + m); };
+        if (!f) { bad("dekorator działa tylko na funkcjach"); return; }
+        if (f->isMethod || f->isAsync || f->hasYield || f->noBody || !f->typeParams.empty()) {
+            bad("metody, funkcje async, generatory i funkcje generyczne nie mogą działać na GPU");
+            return;
+        }
+        for (auto& p : f->params) {
+            const std::string pn = nameOf(p.name);
+            if (p.kind != ParamKind::Normal || p.kwOnly) bad("parametr '" + pn + "' — kernel przyjmuje tylko zwykłe parametry");
+            else if (!p.type) bad("parametr '" + pn + "' nie ma typu (liczby, bool, buffer<T>)");
+            else if (!kernelType(p.type)) bad("typ parametru '" + pn + "' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>)");
+        }
+        if (n == "cuda" && f->ret && f->ret->name != "none") bad("kernel nie może zwracać wartości — wynik zapisz do bufora (mut)");
     }
     State* scratch() { static State s; s = State(); return &s; }
 
@@ -1013,7 +1040,7 @@ struct Scope {
                 ex(s->a, x);
                 return;
             }
-            case NK::FuncDef: gpu(s->fn->decorators); nestedFn(s, s->fn, false, s->fn->isMethod ? ClassRef{} : cls, st); return;
+            case NK::FuncDef: decorators(s->fn->decorators, s->fn); nestedFn(s, s->fn, false, s->fn->isMethod ? ClassRef{} : cls, st); return;
             case NK::ClassDef: classDef(s, st); return;
             case NK::Test: {
                 if (s->fn) for (auto& p : s->fn->params) ex(p.deflt, st);
@@ -1037,13 +1064,13 @@ struct Scope {
 
     void classDef(Node* s, State& st) {
         ClassDecl* c = s->cls;
-        gpu(c->decorators);
+        decorators(c->decorators, nullptr);
         for (Node* b : c->bases) ex(b, st);
         ClassRef r{c, ck.mod};
         if (!c->body) return;
         for (Node* m : c->body->list) {
             if (!m) continue;
-            if (m->k == NK::FuncDef) { gpu(m->fn->decorators); if (m->fn->body) nestedFn(m, m->fn, false, r, st); }
+            if (m->k == NK::FuncDef) { decorators(m->fn->decorators, m->fn); if (m->fn->body) nestedFn(m, m->fn, false, r, st); }
             else if (m->k == NK::PropDef) { for (Node* a : {m->a, m->b}) if (a && a->fn) nestedFn(a, a->fn, false, r, st); ex(m->c, st); }
             else if (m->k == NK::Decl) ex(m->a, st);
             else stmt(m, st);

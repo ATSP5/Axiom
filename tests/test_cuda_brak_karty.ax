@@ -1,0 +1,32 @@
+# Bez karty (run_tests.ps1 ustawia AXIOM_CUDA=0): kernel nigdy nie liczy się na CPU, a błędy w jego kodzie widać mimo braku karty.
+import math;
+T = "tekst"; M = mat[1, 2];
+fun fakt(n: int) { return 1 if n < 2 else n * fakt(n - 1); }
+@cuda
+fun k1(mut x: buffer<f32>) { x[0] = T; }
+@cuda
+fun k2(mut x: buffer<i64>) { x[0] = fakt(5); }
+@cuda
+fun k3(mut x: buffer<f32>) { print("a"); }
+@cuda
+fun k4(mut x: buffer<f32>) { x[0] = M[0]; }
+@cuda
+fun k5(mut x: buffer<f32>) { parallel for i in 0 to 3 { x[i] = 1.0; } }
+@cuda
+fun k6(mut x: buffer<i32>) { x[0] = 1.5; }
+@cuda
+fun ok(mut x: buffer<f32>) { x[0] = 1.0; }
+for k in [k1, k2, k3, k4, k5, k6] { try { cuda.source(k); print("BRAK"); } except CudaError as e { print(e); } }
+print(len(cuda.source(ok)) > 100, jit_status(ok), cuda.is_available(), cuda.device_count());
+fun proba(f) { try { print("wynik", f()); } except Exception as e { print(e); } }
+proba(() => buffer<f32>(4));
+proba(() => buffer<str>(4));
+proba(() => buffer(4));
+proba(() => ok(1));
+proba(() => gpu.global_id(0));
+proba(() => cuda.launch(ok, grid = 1)(1));
+proba(() => cuda.launch(fakt, grid = 1));
+proba(() => cuda.launch(ok));
+proba(() => cuda.launch(ok, grid = 2.5));
+proba(() => cuda.launch(ok, grid = 0));
+proba(() => cuda.launch(ok, grid = 1)());

@@ -26,6 +26,7 @@ function Invoke-Axiom([string[]]$argList, [string]$stdinText) {
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $psi.WorkingDirectory = $PSScriptRoot
     $psi.EnvironmentVariables["AXIOM_LANG"] = "pl"
+    if ($argList -and "$($argList[0])" -like "*brak_karty*") { $psi.EnvironmentVariables["AXIOM_CUDA"] = "0" }
     $p = [System.Diagnostics.Process]::Start($psi)
     if ($stdinText) {
         $bytes = $utf8.GetBytes($stdinText)

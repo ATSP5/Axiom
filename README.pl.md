@@ -9,7 +9,8 @@ i nowe linie nie mają znaczenia. Typowane funkcje numeryczne z `@jit` są kompi
 > **Stan: wczesna wersja (0.2).** Programy wykonuje interpreter drzewa składni o szybkości zbliżonej do CPythona
 > (średnio ok. 1,2 jego czasu w `bench/`).
 > Natywnie działają tylko funkcje `@jit` / `@aot` / `@parallel` z typowanego podzbioru (wymagają kompilatora
-> C++ w systemie). GPU i JIT całych programów przez LLVM są planowane.
+> C++ w systemie). Kernele `@cuda` działają na kartach NVIDIA. JIT całych
+> programów przez LLVM jest planowany.
 
 ```axiom
 fun(str) powitanie(imie: str) {
@@ -57,6 +58,7 @@ for imie in dorosli { print(powitanie(imie)); }
 | `fun f() needs net, db { }` | zależności funkcji widoczne w jej nagłówku; użycie bez deklaracji to błąd |
 | `mut x: T`, `move x: T`, `move x` | parametr zmieniany, parametr przejmowany, oddanie zmiennej (sprawdzane przed uruchomieniem) |
 | `test "opis" (xs: List<int>) { ... }` | test własności: losowe dane i najprostszy przykład błędu |
+| `@cuda fun f(mut x: buffer<f32>) { ... }` | kernel na kartę NVIDIA, uruchamiany przez `await cuda.launch(f, grid = 4)(x)`; nigdy nie liczy na CPU |
 | `;` | koniec instrukcji (przed `}` można pominąć) |
 
 ## Szybki start (Windows)
@@ -139,14 +141,15 @@ Na GitHubie testy uruchamia `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `examples/generyki.ax` | `List<T>`, `Dict<K, V>`, klasy i funkcje generyczne, wnioskowanie, ograniczenia |
 | `examples/obliczenia.ax` | liczby zespolone, zakresy zmiennoprzecinkowe, bajty |
 | `examples/macierze.ax` | macierze, układ równań, regresja, wykres SVG |
-| `examples/pokaz.ax` | cała specyfikacja (kończy się błędem `@cuda`: GPU i tensory to etap 5) |
+| `examples/pokaz.ax` | cała specyfikacja (kończy się błędem: tensory są planowane) |
+| `examples/cuda.ax` | kernel GPU: zbiór Mandelbrota na karcie NVIDIA |
 
 ## Status
 
 Działa interpreter z narzędziami (testy, formatter, linter, profiler, dokumentacja, konwerter z Pythona
 i MATLAB-a, menedżer pakietów, serwer języka, debugger), a także kompilacja funkcji `@jit` przez C++,
 zadania z kanałami i FFI do C. Planowane są bytecode z maszyną wirtualną, JIT całych programów (LLVM),
-GPU, tensory i most do Pythona. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
+tensory i most do Pythona. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
 
 ## Licencja
 

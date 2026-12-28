@@ -1,0 +1,37 @@
+## Kernel GPU: zbiór Mandelbrota liczony na karcie NVIDIA (wymaga sterownika i CUDA Toolkit).
+import time;
+
+N = 1024;
+
+# zwykła funkcja z typami: działa w interpreterze, z @jit i wewnątrz kernela
+fun(int) iteracje(cx: f64, cy: f64) {
+    x = 0.0; y = 0.0; k = 0;
+    while k < 500 and x * x + y * y < 4.0 {
+        t = x * x - y * y + cx;
+        y = 2.0 * x * y + cy;
+        x = t;
+        k += 1;
+    }
+    return k;
+}
+
+@cuda
+fun mandelbrot(mut obraz: buffer<i32>, n: int) {
+    i = gpu.global_id(0);
+    j = gpu.global_id(1);
+    obraz[j * n + i] = iteracje(i * 3.0 / n - 2.0, j * 3.0 / n - 1.5);
+}
+
+if not cuda.is_available() {
+    print("Ten przykład wymaga karty NVIDIA — funkcja @cuda nie działa na CPU.");
+} else {
+    print("karta:", cuda.device_name());
+    obraz = buffer<i32>(N * N);
+    for proba in ["pierwsze uruchomienie (z kompilacją)", "kolejne"] {
+        t = time.perf_counter();
+        await cuda.launch(mandelbrot, grid = (N / 16, N / 16), block = (16, 16))(obraz, N);
+        print(f"{proba}: {(time.perf_counter() - t) * 1000:.1f} ms");
+    }
+    piksele = obraz.to_list();
+    for j in range(0, N, 64) { print("".join(["#" if piksele[j * N + i] == 500 else "." for i in range(0, N, 24)])); }
+}

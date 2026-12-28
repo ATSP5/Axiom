@@ -1,4 +1,10 @@
-# @cuda jest zawsze błędem: nic się nie wykonuje, nawet instrukcje przed definicją.
+# Funkcja, która nie może być kernelem, to błąd przed uruchomieniem: nic się nie wykonuje, nawet instrukcje przed definicją.
 print("nie powinno się wypisać");
 @cuda
-fun dodaj(mut a: list, b: list) { a[0] += b[0]; }
+fun dodaj(mut a: list, b) { a[0] += b[0]; }
+@cuda
+fun(f32) wynik(a: buffer<f32>) { return a[0]; }
+@cuda
+fun bez_mut(a: buffer<f32>) { a[0] = 1.0; gpu.atomic_add(a, 0, 1.0); }
+@cuda
+class Kernel { }

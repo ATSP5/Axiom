@@ -1,2 +1,7 @@
-test_blad_cuda.ax:3:2: błąd GPU: @cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)
+test_blad_cuda.ax:3:2: błąd GPU: @cuda: typ parametru 'a' (dozwolone: liczby, bool, buffer<f32 | f64 | i32 | i64 | u8>)
+test_blad_cuda.ax:3:2: błąd GPU: @cuda: parametr 'b' nie ma typu (liczby, bool, buffer<T>)
+test_blad_cuda.ax:5:2: błąd GPU: @cuda: kernel nie może zwracać wartości — wynik zapisz do bufora (mut)
+test_blad_cuda.ax:8:32: błąd własności: przypisanie do elementu zmienia parametr 'a', który funkcja 'bez_mut' tylko pożycza do odczytu — zadeklaruj: mut a
+test_blad_cuda.ax:8:46: błąd własności: 'gpu.atomic_add' zmienia parametr 'a', który funkcja 'bez_mut' tylko pożycza do odczytu — zadeklaruj: mut a
+test_blad_cuda.ax:9:2: błąd GPU: @cuda: dekorator działa tylko na funkcjach
 [exit 1]
