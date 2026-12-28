@@ -30,7 +30,7 @@ fun heappush(mut h: list, x) { h.append(x); _w_gore(h, len(h) - 1); }
 
 ## Zdejmuje i zwraca najmniejszy element.
 fun heappop(mut h: list) {
-    if not h { raise IndexError("heappop() z pustego kopca"); }
+    if not h { raise IndexError(_tr("heappop() z pustego kopca", "heappop() from an empty heap")); }
     ostatni = h.pop();
     if not h { return ostatni; }
     wynik = h[0];
@@ -53,7 +53,7 @@ fun heappushpop(mut h: list, x) {
 
 ## Zdejmuje najmniejszy element i dodaje `x`.
 fun heapreplace(mut h: list, x) {
-    if not h { raise IndexError("heapreplace() na pustym kopcu"); }
+    if not h { raise IndexError(_tr("heapreplace() na pustym kopcu", "heapreplace() on an empty heap")); }
     wynik = h[0];
     h[0] = x;
     _w_dol(h, 0);

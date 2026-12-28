@@ -1,0 +1,47 @@
+## Ownership (mut, move) and dependencies (needs).
+## `axiom check` reports the errors shown in the comments before the program runs.
+
+# an unmarked parameter is only borrowed for reading
+fun(int) total(xs: List<int>) {
+    # xs.append(0);                       # error: declare mut xs
+    # box = [xs]; box[0].append(0);       # also an error: it is still the same object
+    return sum(xs);
+}
+
+# mut: the function may change the caller's object
+fun push(mut xs: List<int>, x: int) { xs.append(x); }
+
+# move: the function takes the object over; the caller cannot use it any more
+class Basket {
+    private items: List<int>;
+    con(move items: List<int>) { this.items = items; }
+    met(int) total() { return sum(items); }
+}
+
+numbers: List<int> = [1, 2, 3];
+push(numbers, 4);
+print("total:", total(numbers));
+
+basket = Basket(move numbers);
+print("in the basket:", basket.total());
+# print(numbers);                         # error: 'numbers' was moved
+
+# changing a collection inside a loop over it is an error too, so loop over a copy
+results = [3, -1, 7, -5];
+for x in list(results) { if x < 0 { results.remove(x); } }
+print(results);
+
+# needs: a function that uses files, the network, a database, processes, the environment or C says so
+import tempfile;
+import os;
+fun save(path: str, text: str) needs fs {
+    with open(path, "w") as f { f.write(text); }
+}
+fun(str) load(path: str) needs fs { with open(path) as f { return f.read(); } }
+
+fun main() needs fs, env {          # env: the temporary directory depends on environment variables
+    path = os.path.join(tempfile.gettempdir(), "axiom_example.txt");
+    save(path, "dependencies are visible in the header");
+    print(load(path));
+    os.remove(path);
+}

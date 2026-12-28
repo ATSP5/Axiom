@@ -11,7 +11,7 @@
 
 class YAMLError(ValueError) { }
 
-fun _blad(nr: int, tekst: str) { raise YAMLError(f"YAML (linia {nr + 1}): {tekst}"); }
+fun _blad(nr: int, tekst: str) { raise YAMLError(_tr(f"YAML (linia {nr + 1}): {tekst}", f"YAML (line {nr + 1}): {tekst}")); }
 
 ## Usuwa komentarz `# ...` spoza tekstów w cudzysłowach.
 fun(str) _bez_komentarza(s: str) {
@@ -36,7 +36,7 @@ fun _skalar(t: str, nr: int) {
     if t in ("true", "True", "TRUE") { return true; }
     if t in ("false", "False", "FALSE") { return false; }
     if t.startswith("\"") {
-        if not t.endswith("\"") or len(t) < 2 { _blad(nr, "niezamknięty cudzysłów"); }
+        if not t.endswith("\"") or len(t) < 2 { _blad(nr, _tr("niezamknięty cudzysłów", "unclosed double quote")); }
         w = ""; i = 1;
         while i < len(t) - 1 {
             c = t[i];
@@ -53,7 +53,7 @@ fun _skalar(t: str, nr: int) {
         return w;
     }
     if t.startswith("'") {
-        if not t.endswith("'") or len(t) < 2 { _blad(nr, "niezamknięty apostrof"); }
+        if not t.endswith("'") or len(t) < 2 { _blad(nr, _tr("niezamknięty apostrof", "unclosed single quote")); }
         return t[1:len(t) - 1].replace("''", "'");
     }
     if t.startswith("[") or t.startswith("{") { return _flow(t, nr); }
@@ -78,7 +78,7 @@ fun _flow(t: str, nr: int) {
     fun ws() { while poz[0] < len(t) and t[poz[0]] in " \t\n" { poz[0] += 1; } }
     fun element(konce: str) {
         ws();
-        if poz[0] >= len(t) { _blad(nr, "niezakończony zapis [..] / {..}"); }
+        if poz[0] >= len(t) { _blad(nr, _tr("niezakończony zapis [..] / {..}", "unterminated [..] / {..}")); }
         c = t[poz[0]];
         if c == "[" {
             poz[0] += 1; wynik = [];
@@ -90,7 +90,7 @@ fun _flow(t: str, nr: int) {
                 if poz[0] >= len(t) { _blad(nr, "brak ']'"); }
                 if t[poz[0]] == "," { poz[0] += 1; ws(); if poz[0] < len(t) and t[poz[0]] == "]" { poz[0] += 1; return wynik; } continue; }
                 if t[poz[0]] == "]" { poz[0] += 1; return wynik; }
-                _blad(nr, f"nieoczekiwany znak '{t[poz[0]]}' w liście");
+                _blad(nr, _tr(f"nieoczekiwany znak '{t[poz[0]]}' w liście", f"unexpected character '{t[poz[0]]}' in a list"));
             }
         }
         if c == "{" {
@@ -106,7 +106,7 @@ fun _flow(t: str, nr: int) {
                 if poz[0] >= len(t) { _blad(nr, "brak '}'"); }
                 if t[poz[0]] == "," { poz[0] += 1; ws(); if poz[0] < len(t) and t[poz[0]] == "}" { poz[0] += 1; return wynik; } continue; }
                 if t[poz[0]] == "}" { poz[0] += 1; return wynik; }
-                _blad(nr, f"nieoczekiwany znak '{t[poz[0]]}' w słowniku");
+                _blad(nr, _tr(f"nieoczekiwany znak '{t[poz[0]]}' w słowniku", f"unexpected character '{t[poz[0]]}' in a dictionary"));
             }
         }
         if c == "\"" or c == "'" {
@@ -174,7 +174,7 @@ class _Parser {
             l[i] = _Linia(ln.nr, nowe, reszta);
             wynik.append(wezel(nowe));
         }
-        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, "nieoczekiwane wcięcie"); }
+        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, _tr("nieoczekiwane wcięcie", "unexpected indentation")); }
         return wynik;
     }
 
@@ -184,7 +184,7 @@ class _Parser {
             ln = l[i];
             if ln.tekst.startswith("- ") { _blad(ln.nr, "element listy w miejscu klucza mapy"); }
             k = _dwukropek(ln.tekst);
-            if k < 0 { _blad(ln.nr, "oczekiwano 'klucz: wartość'"); }
+            if k < 0 { _blad(ln.nr, _tr("oczekiwano 'klucz: wartość'", "expected 'key: value'")); }
             klucz = _skalar(ln.tekst[:k], ln.nr);
             wart = ln.tekst[k + 1:].strip();
             this.i += 1;
@@ -200,7 +200,7 @@ class _Parser {
                 wynik[klucz] = _skalar(t, ln.nr);
             } else { wynik[klucz] = _skalar(wart, ln.nr); }
         }
-        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, "nieoczekiwane wcięcie"); }
+        if i < len(l) and l[i].wciecie > wciecie { _blad(l[i].nr, _tr("nieoczekiwane wcięcie", "unexpected indentation")); }
         return wynik;
     }
 
@@ -251,7 +251,7 @@ fun _dokument(surowe: list, od: int, do_: int) {
     linie = [];
     for nr in range(od, do_) {
         s = surowe[nr].rstrip("\r");
-        if "\t" in s[:len(s) - len(s.lstrip())] { _blad(nr, "tabulator we wcięciu (YAML wymaga spacji)"); }
+        if "\t" in s[:len(s) - len(s.lstrip())] { _blad(nr, _tr("tabulator we wcięciu (YAML wymaga spacji)", "tab in indentation (YAML needs spaces)")); }
         t = _bez_komentarza(s);
         if t.strip() == "" { continue; }
         w = len(t) - len(t.lstrip(" "));
@@ -260,7 +260,7 @@ fun _dokument(surowe: list, od: int, do_: int) {
     if len(linie) == 0 { return none; }
     p = _Parser(linie, surowe);
     w = p.wezel(linie[0].wciecie);
-    if p.i < len(linie) { _blad(linie[p.i].nr, "nieoczekiwana zawartość (sprawdź wcięcia)"); }
+    if p.i < len(linie) { _blad(linie[p.i].nr, _tr("nieoczekiwana zawartość (sprawdź wcięcia)", "unexpected content (check the indentation)")); }
     return w;
 }
 
@@ -290,7 +290,7 @@ fun safe_load_all(tekst: str) {
 fun safe_load(tekst: str) {
     docs = safe_load_all(tekst);
     if len(docs) == 0 { return none; }
-    if len(docs) > 1 { raise YAMLError("YAML: strumień zawiera kilka dokumentów — użyj safe_load_all"); }
+    if len(docs) > 1 { raise YAMLError(_tr("YAML: strumień zawiera kilka dokumentów — użyj safe_load_all", "YAML: the stream has several documents — use safe_load_all")); }
     return docs[0];
 }
 fun load(tekst: str) { return safe_load(tekst); }

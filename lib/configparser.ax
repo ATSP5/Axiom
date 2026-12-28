@@ -14,13 +14,13 @@ class ConfigParser {
             czysta = surowa.strip();
             if czysta == "" or czysta.startswith("#") or czysta.startswith(";") { continue; }
             if czysta.startswith("[") {
-                if not czysta.endswith("]") { raise ValueError(f"INI, linia {nr}: brak ']' w nagłówku sekcji"); }
+                if not czysta.endswith("]") { raise ValueError(_tr(f"INI, linia {nr}: brak ']' w nagłówku sekcji", f"INI, line {nr}: missing ']' in the section header")); }
                 biezaca = czysta[1:-1].strip();
                 if biezaca not in _sekcje { _sekcje[biezaca] = {:}; }
                 ostatni = none;
                 continue;
             }
-            if biezaca is none { raise ValueError(f"INI, linia {nr}: wpis poza sekcją"); }
+            if biezaca is none { raise ValueError(_tr(f"INI, linia {nr}: wpis poza sekcją", f"INI, line {nr}: entry outside a section")); }
             if (surowa.startswith(" ") or surowa.startswith("\t")) and ostatni is not none {
                 _sekcje[biezaca][ostatni] += "\n" + czysta;      # kontynuacja wartości w kolejnej linii
                 continue;
@@ -54,7 +54,7 @@ class ConfigParser {
     met options(sekcja: str) { return list(this._sekcja(sekcja).keys()); }
     met items(sekcja: str) { return list(this._sekcja(sekcja).items()); }
     met _sekcja(sekcja: str) {
-        if sekcja not in _sekcje { raise KeyError(f"brak sekcji '{sekcja}'"); }
+        if sekcja not in _sekcje { raise KeyError(_tr(f"brak sekcji '{sekcja}'", f"no section '{sekcja}'")); }
         return _sekcje[sekcja];
     }
     ## Wartość jako tekst; `fallback` zamiast błędu, gdy brak sekcji lub klucza.
@@ -62,7 +62,7 @@ class ConfigParser {
         if this.has_option(sekcja, klucz) { return _sekcje[sekcja][klucz.lower()]; }
         if fallback is not none { return fallback; }
         this._sekcja(sekcja);
-        raise KeyError(f"brak klucza '{klucz}' w sekcji '{sekcja}'");
+        raise KeyError(_tr(f"brak klucza '{klucz}' w sekcji '{sekcja}'", f"no key '{klucz}' in section '{sekcja}'"));
     }
     met getint(sekcja: str, klucz: str, fallback = none) {
         w = this.get(sekcja, klucz, fallback);
@@ -78,10 +78,10 @@ class ConfigParser {
         t = w.lower();
         if t in ["1", "yes", "true", "on", "tak"] { return true; }
         if t in ["0", "no", "false", "off", "nie"] { return false; }
-        raise ValueError(f"'{w}' nie jest wartością logiczną");
+        raise ValueError(_tr(f"'{w}' nie jest wartością logiczną", f"'{w}' is not a boolean value"));
     }
     met add_section(sekcja: str) {
-        if sekcja in _sekcje { raise ValueError(f"sekcja '{sekcja}' już istnieje"); }
+        if sekcja in _sekcje { raise ValueError(_tr(f"sekcja '{sekcja}' już istnieje", f"section '{sekcja}' already exists")); }
         _sekcje[sekcja] = {:};
     }
     met set(sekcja: str, klucz: str, wartosc) { this._sekcja(sekcja)[klucz.lower()] = str(wartosc); }

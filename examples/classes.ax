@@ -1,0 +1,78 @@
+## Classes, structs, enums that carry data, and pattern matching.
+
+struct Point {
+    x: f64;
+    y: f64;
+    met(f64) distance(other: Point) {
+        return ((x - other.x) ^ 2 + (y - other.y) ^ 2) ^ 0.5;    # fields need no this. (as in C#)
+    }
+}
+
+enum Shape {
+    Circle(f64),
+    Rectangle(f64, f64),
+    Triangle(f64, f64, f64)
+}
+
+fun(f64) area(s: Shape) {
+    return match s {
+        case Shape.Circle(r) => 3.141592653589793 * r * r,
+        case Shape.Rectangle(a, b) => a * b,
+        case Shape.Triangle(a, b, c) => do {
+            p = (a + b + c) / 2;
+            (p * (p - a) * (p - b) * (p - c)) ^ 0.5
+        }
+    };
+}
+
+shapes = [Shape.Circle(1), Shape.Rectangle(2, 3), Shape.Triangle(3, 4, 5)];
+for s in shapes { print(f"{s} -> area {area(s):.2f}"); }
+print("total:", round(shapes.sum(area), 3));
+
+a = Point(0, 0);
+b = Point(3, 4);
+print(a, b, "distance:", a.distance(b));
+
+class Account {
+    balance: f64 = 0;
+    owner: str;
+    history: List<f64>;
+
+    con(owner: str) {
+        this.owner = owner;               # the parameter hides the field, so this. is needed here
+        history = List<f64>();
+    }
+
+    met deposit(amount: f64) {
+        if amount <= 0 { raise ValueError("the amount must be positive"); }
+        balance += amount;                # a field without this.
+        history.append(amount);
+    }
+
+    met(str) describe() { return f"{owner}: ${balance:.2f}, deposits: {history}"; }
+
+    ## A `fun` inside a class is a static function (it has no this).
+    fun(Account) open_for(who: str, start: f64) {
+        acc = Account(who);
+        acc.deposit(start);
+        return acc;
+    }
+}
+
+class SavingsAccount(Account) {
+    rate: f64 = 0.05;
+    met add_interest() { deposit(balance * rate); }   # base class members need no this. either
+}
+
+acc = Account.open_for("Adam", 100);
+try {
+    acc.deposit(-5);
+} except ValueError as e {
+    print("error:", e);
+}
+print("balance:", acc.describe());
+
+savings = SavingsAccount("Eve");
+savings.deposit(1000);
+savings.add_interest();
+print("savings:", savings.describe());

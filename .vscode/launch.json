@@ -4,7 +4,7 @@
         {
             "type": "axiom",
             "request": "launch",
-            "name": "Axiom: debuguj bieżący plik",
+            "name": "Axiom: debug current file",
             "program": "${file}",
             "stopOnEntry": false
         }

@@ -1,0 +1,25 @@
+## Numbers: complex values, floating-point ranges (like 0:0.25:1 in MATLAB) and bytes.
+import math;
+
+# roots of a quadratic equation (complex ones too)
+fun roots(a: f64, b: f64, c: f64) {
+    d = b ^ 2 - 4 * a * c;
+    s = math.sqrt(d);                  # for d < 0 the result is a complex number
+    return ((-b + s) / (2 * a), (-b - s) / (2 * a));
+}
+print(roots(1, -3, 2));
+print(roots(1, 2, 5));
+
+# Euler's formula
+z = math.exp(1i * math.pi / 3);
+print(f"e^(i*pi/3) = {z}, |z| = {abs(z):.3f}, angle = {angle(z):.4f}");
+
+# a function table on a floating-point grid
+for x in 0 to 1 step 0.25 {
+    print(f"x = {x:.2f}  sin(pi*x) = {math.sin(math.pi * x):+.4f}");
+}
+print("points:", len(0 to 1 step 0.1));
+
+# bytes and encodings
+data = "Crème brûlée".encode("latin-1");
+print(data, len(data), data.decode("latin-1"), data[:4].hex(" "));

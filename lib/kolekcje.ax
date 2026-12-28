@@ -8,7 +8,7 @@ class Kolejka<T> {
     }
     met push(x: T) { this._dane.append(x); }
     met(T) pop() {
-        if this._poczatek >= len(this._dane) { raise IndexError("pop() z pustej kolejki"); }
+        if this._poczatek >= len(this._dane) { raise IndexError(_tr("pop() z pustej kolejki", "pop() from an empty queue")); }
         x = this._dane[this._poczatek];
         this._poczatek += 1;
         if this._poczatek > 64 and this._poczatek * 2 > len(this._dane) {

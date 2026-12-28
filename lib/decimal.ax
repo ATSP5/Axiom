@@ -49,7 +49,7 @@ fun(int) _zaokr(n: int, k: int, tryb: str) {
     elif tryb == ROUND_UP { gora = true; }
     elif tryb == ROUND_FLOOR { gora = znak < 0; }
     elif tryb == ROUND_CEILING { gora = znak > 0; }
-    else { raise ValueError(f"nieznany tryb zaokrąglania: {tryb}"); }
+    else { raise ValueError(_tr(f"nieznany tryb zaokrąglania: {tryb}", f"unknown rounding mode: {tryb}")); }
     return znak * (q + 1 if gora else q);
 }
 
@@ -62,7 +62,7 @@ class Decimal {
         if isinstance(wartosc, bool) { wartosc = int(wartosc); }
         if isinstance(wartosc, int) { this._m = wartosc; this._e = 0; return; }
         if isinstance(wartosc, float) {
-            if wartosc != wartosc or wartosc in (float("inf"), float("-inf")) { raise InvalidOperation("Decimal: NaN i nieskończoność nie są obsługiwane"); }
+            if wartosc != wartosc or wartosc in (float("inf"), float("-inf")) { raise InvalidOperation(_tr("Decimal: NaN i nieskończoność nie są obsługiwane", "Decimal: NaN and infinity are not supported")); }
             # dokładne rozwinięcie dziesiętne liczby binarnej: m / 2^k == m * 5^k / 10^k
             m = wartosc; k = 0;
             while m != int(m) { m = m * 2; k = k + 1; }
@@ -74,14 +74,14 @@ class Decimal {
             this._m = int("".join([str(c) for c in cyfry]) or "0") * (-1 if znak else 1); this._e = wyk;
             return;
         }
-        if not isinstance(wartosc, str) { raise TypeError(f"Decimal: nie można przekształcić typu {type(wartosc).__name__}"); }
+        if not isinstance(wartosc, str) { raise TypeError(_tr(f"Decimal: nie można przekształcić typu {type(wartosc).__name__}", f"Decimal: cannot convert type {type(wartosc).__name__}")); }
         t = wartosc.strip().replace("_", "");
-        if t == "" { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+        if t == "" { raise InvalidOperation(_tr(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'", f"Decimal: invalid number '{wartosc}'")); }
         wyk = 0;
         mala = t.lower();
         if "e" in mala {
             i = mala.index("e");
-            try { wyk = int(t[i + 1:]); } except ValueError { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+            try { wyk = int(t[i + 1:]); } except ValueError { raise InvalidOperation(_tr(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'", f"Decimal: invalid number '{wartosc}'")); }
             t = t[:i];
         }
         znak = 1;
@@ -91,7 +91,7 @@ class Decimal {
             t = c + u;
             wyk = wyk - len(u);
         }
-        if t == "" or not t.isdigit() { raise InvalidOperation(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'"); }
+        if t == "" or not t.isdigit() { raise InvalidOperation(_tr(f"Decimal: nieprawidłowy zapis liczby '{wartosc}'", f"Decimal: invalid number '{wartosc}'")); }
         this._m = znak * int(t);
         this._e = wyk;
     }
@@ -99,8 +99,8 @@ class Decimal {
     fun _u(x) {
         if isinstance(x, Decimal) { return x; }
         if isinstance(x, (int, bool)) { return Decimal(x); }
-        if isinstance(x, float) { raise TypeError("nie można łączyć Decimal z float w działaniach — użyj Decimal(str(x)) albo Decimal(x)"); }
-        raise TypeError(f"nieobsługiwany typ dla Decimal: {type(x).__name__}");
+        if isinstance(x, float) { raise TypeError(_tr("nie można łączyć Decimal z float w działaniach — użyj Decimal(str(x)) albo Decimal(x)", "cannot mix Decimal and float — use Decimal(str(x)) or Decimal(x)")); }
+        raise TypeError(_tr(f"nieobsługiwany typ dla Decimal: {type(x).__name__}", f"unsupported type for Decimal: {type(x).__name__}"));
     }
     fun _z(m: int, e: int) { d = Decimal(0); d._m = m; d._e = e; return d; }
 
@@ -128,7 +128,7 @@ class Decimal {
     met __rmul__(o) { return this * o; }
     met __truediv__(o) {
         o = Decimal._u(o);
-        if o._m == 0 { raise ZeroDivisionError("dzielenie Decimal przez zero"); }
+        if o._m == 0 { raise ZeroDivisionError(_tr("dzielenie Decimal przez zero", "Decimal division by zero")); }
         if _m == 0 { return Decimal._z(0, _e - o._e); }
         p = getcontext().prec;
         # dzielenie dokładne, gdy możliwe (wynik o najmniejszym wykładniku "idealnym": _e - o._e)
@@ -151,7 +151,7 @@ class Decimal {
     met __rtruediv__(o) { return Decimal._u(o) / this; }
     met __floordiv__(o) {
         o = Decimal._u(o);
-        if o._m == 0 { raise ZeroDivisionError("dzielenie Decimal przez zero"); }
+        if o._m == 0 { raise ZeroDivisionError(_tr("dzielenie Decimal przez zero", "Decimal division by zero")); }
         e = min(_e, o._e);
         a = _m * 10 ^ (_e - e); b = o._m * 10 ^ (o._e - e);
         q = abs(a) // abs(b);
@@ -159,7 +159,7 @@ class Decimal {
     }
     met __mod__(o) { o = Decimal._u(o); return this - o * (this // o); }
     met __pow__(n) {
-        if not isinstance(n, int) { raise TypeError("Decimal ** n: obsługiwane są tylko wykładniki całkowite"); }
+        if not isinstance(n, int) { raise TypeError(_tr("Decimal ** n: obsługiwane są tylko wykładniki całkowite", "Decimal ** n: only integer exponents are supported")); }
         if n >= 0 { return Decimal._z(_m ^ n, _e * n)._do_prec(); }
         return Decimal(1) / Decimal._z(_m ^ (-n), _e * (-n));
     }
@@ -207,7 +207,7 @@ class Decimal {
     }
     ## Pierwiastek kwadratowy z dokładnością `getcontext().prec` cyfr.
     met sqrt() {
-        if _m < 0 { raise InvalidOperation("sqrt z liczby ujemnej"); }
+        if _m < 0 { raise InvalidOperation(_tr("sqrt z liczby ujemnej", "sqrt of a negative number")); }
         if _m == 0 { return Decimal._z(0, _e // 2); }
         p = getcontext().prec + 2;
         (m, e) = (_m, _e);

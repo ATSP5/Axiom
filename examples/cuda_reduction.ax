@@ -1,0 +1,57 @@
+## Kernels whose threads cooperate: shared block memory, barriers and atomic operations.
+import random;
+
+BLOCK = 256;
+
+# sum: every block adds its 256 numbers in pairs (as a tree); block k writes its result to w[k]
+@cuda
+fun sum_blocks(x: buffer<f32>, mut w: buffer<f32>) {
+    t = gpu.shared<f32, BLOCK>();
+    l = gpu.local_id();
+    i = gpu.global_id();
+    t[l] = x[i] if i < len(x) else 0.0;
+    k = BLOCK // 2;
+    while k > 0 {
+        gpu.sync_threads();                 # every thread of the block must finish the previous step
+        if l < k { t[l] += t[l + k]; }
+        k //= 2;
+    }
+    if l == 0 { w[gpu.block_id()] = t[0]; }
+}
+
+# histogram: many threads increase the same counters, so the update must be atomic
+@cuda
+fun histogram(x: buffer<i32>, mut counts: buffer<i64>) {
+    i = gpu.global_id();
+    if i < len(x) { gpu.atomic_add(counts, x[i], 1); }
+}
+
+# an error in a kernel comes back as an ordinary exception that names the thread
+@cuda
+fun out_of_range(mut x: buffer<i32>) { x[gpu.global_id() * 2] = 1; }
+
+fun blocks(n: int) { return (n + BLOCK - 1) // BLOCK; }
+
+async fun total(x: buffer<f32>) {
+    while len(x) > 1 {
+        w = buffer<f32>(blocks(len(x)));
+        await cuda.launch(sum_blocks, grid = blocks(len(x)), block = BLOCK)(x, w);
+        x = w;
+    }
+    return x[0];
+}
+
+async fun main() {
+    if not cuda.is_available() { print("This example needs an NVIDIA card."); return; }
+    n = 1_000_000;
+    print("sum:", await total(buffer<f32>([1.0] * n)));
+
+    random.seed(1);
+    dice = [random.randint(1, 6) + random.randint(1, 6) for _ in range(100_000)];
+    counts = buffer<i64>(13);
+    await cuda.launch(histogram, grid = blocks(len(dice)))(buffer<i32>(dice), counts);
+    for k, c in enumerate(counts.to_list()) { if c > 0 { print(f"{k:3} {'#' * (c // 400)} {c}"); } }
+
+    try { await cuda.launch(out_of_range, grid = 1)(buffer<i32>(300)); }
+    except IndexError as e { print("IndexError:", e); }
+}

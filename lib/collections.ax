@@ -18,12 +18,12 @@ class deque {
     }
     met pop() {
         if _tyl { return _tyl.pop(); }
-        if not _przod { raise IndexError("pop() z pustej kolejki deque"); }
+        if not _przod { raise IndexError(_tr("pop() z pustej kolejki deque", "pop() from an empty deque")); }
         return _przod.pop(0);
     }
     met popleft() {
         if _przod { return _przod.pop(); }
-        if not _tyl { raise IndexError("popleft() z pustej kolejki deque"); }
+        if not _tyl { raise IndexError(_tr("popleft() z pustej kolejki deque", "popleft() from an empty deque")); }
         # przeniesienie połowy elementów: zamortyzowany koszt O(1)
         ile = (len(_tyl) + 1) // 2;
         this._przod = list(reversed(_tyl[:ile]));
@@ -124,7 +124,7 @@ class OrderedDict(dict) {
     }
     met popitem(last: bool = true) {
         klucze = list(this.keys());
-        if not klucze { raise KeyError("popitem(): słownik jest pusty"); }
+        if not klucze { raise KeyError(_tr("popitem(): słownik jest pusty", "popitem(): the dictionary is empty")); }
         k = klucze[-1] if last else klucze[0];
         return (k, this.pop(k));
     }
@@ -155,11 +155,11 @@ fun namedtuple(nazwa: str, pola) {
     pola = list(pola);
     fun utworz(*args, **kwargs) {
         if len(args) + len(kwargs) != len(pola) {
-            raise TypeError(f"{nazwa}() oczekuje {len(pola)} wartości, podano {len(args) + len(kwargs)}");
+            raise TypeError(_tr(f"{nazwa}() oczekuje {len(pola)} wartości, podano {len(args) + len(kwargs)}", f"{nazwa}() expects {len(pola)} values, got {len(args) + len(kwargs)}"));
         }
         wartosci = list(args);
         for p in pola[len(args):] {
-            if p not in kwargs { raise TypeError(f"{nazwa}(): brak pola '{p}'"); }
+            if p not in kwargs { raise TypeError(_tr(f"{nazwa}(): brak pola '{p}'", f"{nazwa}(): missing field '{p}'")); }
             wartosci.append(kwargs[p]);
         }
         return _Rekord(nazwa, pola, wartosci);

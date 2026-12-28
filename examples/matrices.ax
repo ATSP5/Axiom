@@ -1,0 +1,28 @@
+## Matrices as in MATLAB / Octave (indices start at 0): linear equations, regression and a plot.
+import pyplot as plt;
+
+# linear equations:  2x + y - z = 8,  -3x - y + 2z = -11,  -2x + y + 2z = -3
+A = mat[ 2,  1, -1;
+        -3, -1,  2;
+        -2,  1,  2];
+b = mat[8; -11; -3];
+x = solve(A, b);
+print("solution:", x.T, f" det(A) = {det(A):.6g}", " accurate:", norm(A * x - b) < 1e-9);
+
+# least-squares linear regression
+rand_seed(42);
+t = linspace(0, 10, 50);
+samples = 3 * t + 5 + randn(1, 50) * 2;
+p = polyfit(t, samples, 1);
+print(f"fit: y = {p[0]:.3f} t + {p[1]:.3f}");
+
+# statistics along an axis
+M = mat[1, 2, 3; 4, 5, 6; 7, 8, 10];
+print("column means:", M.mean(axis = 0), " row maxima:", M.max(axis = 1).T, " rank:", rank(M));
+print("inverse:\n", inv(M));
+
+# a plot saved as SVG (open it in a browser or in VS Code)
+plt.plot(t, samples, "b.", label = "samples");
+plt.plot(t, polyval(p, t), "r-", label = "fit");
+plt.title("Linear regression"); plt.xlabel("t"); plt.ylabel("y"); plt.legend(); plt.grid();
+print("saved:", plt.savefig("regression.svg"));

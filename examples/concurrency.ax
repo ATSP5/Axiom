@@ -1,0 +1,32 @@
+## Concurrency: spawn, async / await, channels and timeouts.
+import time;
+import tasks;
+
+async fun(str) fetch(name: str, delay: f64) {
+    await tasks.sleep(delay);                     # other tasks run in the meantime
+    return name.upper();
+}
+
+# a producer and a consumer connected by a channel
+async fun producer(ch: Channel, n: int) {
+    for i in range(n) { await ch.send(i * i); }
+    ch.close();
+}
+async fun consumer(ch: Channel) {
+    total = 0;
+    for x in ch { total += x; }
+    return total;
+}
+
+async fun main() {
+    t = time.perf_counter();
+    print(await gather([fetch("a", 0.05), fetch("b", 0.05), fetch("c", 0.05)]));
+    print("three waits at once:", time.perf_counter() - t < 0.14);
+
+    ch = Channel(2);                              # the channel holds 2 values, then the producer waits
+    spawn producer(ch, 10);
+    print("sum from the channel:", await consumer(ch));
+
+    try { await tasks.wait_for(fetch("slow", 5.0), 0.02); }
+    except TimeoutError { print("timed out"); }
+}

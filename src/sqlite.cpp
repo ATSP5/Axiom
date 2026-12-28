@@ -443,7 +443,7 @@ Value connExit(Interp& I, Value self, Args& a) {
 }
 Value connRepr(Interp& I, Value self, Args&) {
     Value& h = F(self, "__uchwyt__");
-    return mkStr("<sqlite3.Connection '" + I.str(F(self, "path")) + "'" + (h.isInt() && h.i ? "" : " (zamknięte)") + ">");
+    return mkStr("<sqlite3.Connection '" + I.str(F(self, "path")) + "'" + (h.isInt() && h.i ? std::string() : tr(" (zamknięte)")) + ">");
 }
 
 } // namespace

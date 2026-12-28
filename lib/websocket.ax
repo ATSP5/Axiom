@@ -50,7 +50,7 @@ class WebSocket {
     met _czytaj(n: int) {
         while len(this._buf) < n {
             d = this.sock.recv(65536);
-            if len(d) == 0 { raise ConnectionClosed("połączenie przerwane bez ramki zamknięcia"); }
+            if len(d) == 0 { raise ConnectionClosed(_tr("połączenie przerwane bez ramki zamknięcia", "connection lost without a close frame")); }
             this._buf = this._buf + d;
         }
         wynik = this._buf[:n];
@@ -60,9 +60,9 @@ class WebSocket {
     # tekst do pustej linii (nagłówki HTTP przy uzgadnianiu)
     met(str) _czytaj_naglowki() {
         while this._buf.find(b"\r\n\r\n") < 0 {
-            if len(this._buf) > 65536 { raise WebSocketError("za długie nagłówki uzgadniania"); }
+            if len(this._buf) > 65536 { raise WebSocketError(_tr("za długie nagłówki uzgadniania", "handshake headers too long")); }
             d = this.sock.recv(4096);
-            if len(d) == 0 { raise ConnectionClosed("połączenie przerwane podczas uzgadniania"); }
+            if len(d) == 0 { raise ConnectionClosed(_tr("połączenie przerwane podczas uzgadniania", "connection lost during the handshake")); }
             this._buf = this._buf + d;
         }
         p = this._buf.find(b"\r\n\r\n");
@@ -94,7 +94,7 @@ class WebSocket {
         n = b[1] % 128;
         if n == 126 { n = st.unpack(">H", this._czytaj(2))[0]; }
         elif n == 127 { n = st.unpack(">Q", this._czytaj(8))[0]; }
-        if n > MAX_MESSAGE { raise WebSocketError(f"ramka za duża ({n} B, limit {MAX_MESSAGE} B)"); }
+        if n > MAX_MESSAGE { raise WebSocketError(_tr(f"ramka za duża ({n} B, limit {MAX_MESSAGE} B)", f"frame too large ({n} B, limit {MAX_MESSAGE} B)")); }
         klucz = this._czytaj(4) if maskowana else b"";
         dane = this._czytaj(n);
         if maskowana and n > 0 { dane = dane.xor(klucz); }
@@ -103,10 +103,10 @@ class WebSocket {
 
     ## Wysyła tekst (str) albo dane binarne (bytes).
     met send(wiadomosc) {
-        if this.closed { raise WebSocketError("send(): połączenie jest zamknięte"); }
+        if this.closed { raise WebSocketError(_tr("send(): połączenie jest zamknięte", "send(): the connection is closed")); }
         if isinstance(wiadomosc, str) { this._wyslij_ramke(1, wiadomosc.encode("utf-8")); }
         elif isinstance(wiadomosc, bytes) { this._wyslij_ramke(2, wiadomosc); }
-        else { raise TypeError(f"send(): oczekiwano str albo bytes, nie '{type(wiadomosc)}'"); }
+        else { raise TypeError(_tr(f"send(): oczekiwano str albo bytes, nie '{type(wiadomosc)}'", f"send(): expected str or bytes, not '{type(wiadomosc)}'")); }
     }
 
     ## Następna wiadomość: str (tekst), bytes (binarna) albo none, gdy druga strona zamknęła połączenie.
@@ -127,13 +127,13 @@ class WebSocket {
             if opcode == 9 { this._wyslij_ramke(10, dane); continue; }   # ping -> pong
             if opcode == 10 { continue; }                                # pong
             if opcode == 0 {
-                if typ is none { raise WebSocketError("ramka kontynuacji bez początku wiadomości"); }
+                if typ is none { raise WebSocketError(_tr("ramka kontynuacji bez początku wiadomości", "continuation frame without the start of a message")); }
             } elif opcode == 1 or opcode == 2 {
-                if typ is not none { raise WebSocketError("nowa wiadomość przed końcem poprzedniej"); }
+                if typ is not none { raise WebSocketError(_tr("nowa wiadomość przed końcem poprzedniej", "new message before the end of the previous one")); }
                 typ = opcode;
-            } else { raise WebSocketError(f"nieznany kod ramki {opcode}"); }
+            } else { raise WebSocketError(_tr(f"nieznany kod ramki {opcode}", f"unknown frame opcode {opcode}")); }
             rozmiar += len(dane);
-            if rozmiar > MAX_MESSAGE { raise WebSocketError(f"wiadomość za duża (limit {MAX_MESSAGE} B)"); }
+            if rozmiar > MAX_MESSAGE { raise WebSocketError(_tr(f"wiadomość za duża (limit {MAX_MESSAGE} B)", f"message too large (limit {MAX_MESSAGE} B)")); }
             czesci.append(dane);
             if fin { break; }
         }
@@ -175,15 +175,15 @@ class WebSocket {
     met __enter__() { return this; }
     met __exit__(typ, wartosc, slad) { this.close(); return false; }
     met(str) __repr__() {
-        stan = "zamknięte" if this.closed else "otwarte";
+        stan = _tr("zamknięte", "closed") if this.closed else _tr("otwarte", "open");
         return f"<WebSocket {this.path} {stan}>";
     }
 }
 
 # ws://host:port/sciezka -> (host, port, ścieżka)
 fun _adres(url: str) {
-    if url.startswith("wss://") { raise NotImplementedError("wss:// (TLS) nie jest jeszcze obsługiwane — użyj ws://"); }
-    if not url.startswith("ws://") { raise ValueError(f"adres WebSocket musi zaczynać się od ws://, nie '{url}'"); }
+    if url.startswith("wss://") { raise NotImplementedError(_tr("wss:// (TLS) nie jest jeszcze obsługiwane — użyj ws://", "wss:// (TLS) is not supported yet — use ws://")); }
+    if not url.startswith("ws://") { raise ValueError(_tr(f"adres WebSocket musi zaczynać się od ws://, nie '{url}'", f"a WebSocket address must start with ws://, not '{url}'")); }
     reszta = url[5:];
     p = reszta.find("/");
     host_port = reszta if p < 0 else reszta[:p];
@@ -195,7 +195,7 @@ fun _adres(url: str) {
         host = host_port[:d];
         port = int(host_port[d + 1:]);
     }
-    if host == "" { raise ValueError(f"brak hosta w adresie '{url}'"); }
+    if host == "" { raise ValueError(_tr(f"brak hosta w adresie '{url}'", f"missing host in address '{url}'")); }
     return (host, port, sciezka);
 }
 
@@ -212,10 +212,10 @@ fun connect(url: str, timeout = 10, headers = none) needs net {
         sock.sendall((zadanie + "\r\n").encode("utf-8"));
         linie = ws._czytaj_naglowki().split("\r\n");
         if len(linie[0].split(" ")) < 2 or linie[0].split(" ")[1] != "101" {
-            raise WebSocketError(f"serwer odrzucił połączenie: {linie[0]}");
+            raise WebSocketError(_tr(f"serwer odrzucił połączenie: {linie[0]}", f"the server rejected the connection: {linie[0]}"));
         }
         naglowki = _naglowki(linie[1:]);
-        if naglowki.get("sec-websocket-accept", "") != _accept_key(klucz) { raise WebSocketError("niepoprawny Sec-WebSocket-Accept w odpowiedzi serwera"); }
+        if naglowki.get("sec-websocket-accept", "") != _accept_key(klucz) { raise WebSocketError(_tr("niepoprawny Sec-WebSocket-Accept w odpowiedzi serwera", "invalid Sec-WebSocket-Accept in the server response")); }
         ws.headers = naglowki;
     } except Exception as e {
         try { sock.close(); } except OSError { }

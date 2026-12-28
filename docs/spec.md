@@ -1858,7 +1858,7 @@ test "dzielenie" (a: int, b: int in 1 to 100) where a > b { assert(a // b >= 1);
 | `axiom migrate plik.m [-o wynik.ax]` | konwersja z MATLAB-a / Octave z raportem miejsc do poprawy (23.1) |
 | `axiom lsp` | serwer języka (LSP) dla edytorów |
 | `axiom dap` | debugger (Debug Adapter Protocol) dla edytorów |
-| `--lang=en` / `AXIOM_LANG=en` | komunikaty po angielsku |
+| `--lang=pl` / `AXIOM_LANG=pl` | komunikaty po polsku (domyślnie są po angielsku) |
 
 ### 22.3 VS Code
 

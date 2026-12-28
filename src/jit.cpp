@@ -2032,9 +2032,9 @@ Value jitDecorator(Interp& I, Value self, Args& a) {
 Value jitStatus(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "jit_status");
     JitEntry* e = entryOf(a.pos[0]);
-    if (cudaFunction(a.pos[0])) return mkStr("cuda: kernel uruchamiany przez cuda.launch");
-    if (!e) return mkStr("interpreter: funkcja bez @jit");
-    return mkStr(e->lastStatus);
+    if (cudaFunction(a.pos[0])) return mkStr(tr("cuda: kernel uruchamiany przez cuda.launch"));
+    if (!e) return mkStr(tr("interpreter: funkcja bez @jit"));
+    return mkStr(tr(e->lastStatus));
 }
 
 }   // namespace
@@ -2046,6 +2046,8 @@ void installJit(Interp& I, const EnvRef& builtins) {
         b->data = mkStr(std::string(k) == "parallel_fn" ? "parallel" : k);
         builtins->define(intern(k), Value::obj(b));
     }
+    // teksty modułów z lib/ w języku komunikatów
+    builtins->define(intern("_tr"), mkBuiltin("_tr", [](Interp& I, Value, Args& a) { argCount(I, a, 2, 2, "_tr"); return a.pos[langEnglish() ? 1 : 0]; }));
     builtins->define(intern("jit_status"), mkBuiltin("jit_status", jitStatus));
 }
 

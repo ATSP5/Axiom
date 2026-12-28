@@ -350,7 +350,7 @@ std::string strUpper(const std::string& s);
 std::string strLower(const std::string& s);
 std::FILE* openFileUtf8(const std::string& path, const char* mode);
 
-// i18n (i18n.cpp): komunikaty są pisane po polsku; przy AXIOM_LANG=en tłumaczone na angielski
+// i18n (i18n.cpp): komunikaty są pisane po polsku i tłumaczone na angielski (domyślny); AXIOM_LANG=pl zostawia polskie
 bool langEnglish();
 void setLanguage(const std::string& lang);
 inline const char* L(const char* pl, const char* en) { return langEnglish() ? en : pl; }

@@ -1,10 +1,10 @@
-## Kernel GPU: zbiór Mandelbrota liczony na karcie NVIDIA (wymaga sterownika i CUDA Toolkit).
+## A GPU kernel: the Mandelbrot set on an NVIDIA card (needs the driver and the CUDA Toolkit).
 import time;
 
 N = 1024;
 
-# zwykła funkcja z typami: działa w interpreterze, z @jit i wewnątrz kernela
-fun(int) iteracje(cx: f64, cy: f64) {
+# an ordinary typed function: works in the interpreter, with @jit and inside a kernel
+fun(int) iterations(cx: f64, cy: f64) {
     x = 0.0; y = 0.0; k = 0;
     while k < 500 and x * x + y * y < 4.0 {
         t = x * x - y * y + cx;
@@ -16,22 +16,22 @@ fun(int) iteracje(cx: f64, cy: f64) {
 }
 
 @cuda
-fun mandelbrot(mut obraz: buffer<i32>, n: int) {
+fun mandelbrot(mut image: buffer<i32>, n: int) {
     i = gpu.global_id(0);
     j = gpu.global_id(1);
-    obraz[j * n + i] = iteracje(i * 3.0 / n - 2.0, j * 3.0 / n - 1.5);
+    image[j * n + i] = iterations(i * 3.0 / n - 2.0, j * 3.0 / n - 1.5);
 }
 
 if not cuda.is_available() {
-    print("Ten przykład wymaga karty NVIDIA — funkcja @cuda nie działa na CPU.");
+    print("This example needs an NVIDIA card: a @cuda function never runs on the CPU.");
 } else {
-    print("karta:", cuda.device_name());
-    obraz = buffer<i32>(N * N);
-    for proba in ["pierwsze uruchomienie (z kompilacją)", "kolejne"] {
+    print("card:", cuda.device_name());
+    image = buffer<i32>(N * N);
+    for run in ["first run (with compilation)", "next run"] {
         t = time.perf_counter();
-        await cuda.launch(mandelbrot, grid = (N / 16, N / 16), block = (16, 16))(obraz, N);
-        print(f"{proba}: {(time.perf_counter() - t) * 1000:.1f} ms");
+        await cuda.launch(mandelbrot, grid = (N / 16, N / 16), block = (16, 16))(image, N);
+        print(f"{run}: {(time.perf_counter() - t) * 1000:.1f} ms");
     }
-    piksele = obraz.to_list();
-    for j in range(0, N, 64) { print("".join(["#" if piksele[j * N + i] == 500 else "." for i in range(0, N, 24)])); }
+    pixels = image.to_list();
+    for j in range(0, N, 64) { print("".join(["#" if pixels[j * N + i] == 500 else "." for i in range(0, N, 24)])); }
 }

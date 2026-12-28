@@ -76,7 +76,7 @@ class Path {
     met mkdir(parents: bool = false, exist_ok: bool = false) needs fs {
         if os.path.isdir(_p) {
             if exist_ok { return; }
-            raise OSError(f"katalog już istnieje: '{_p}'");
+            raise OSError(_tr(f"katalog już istnieje: '{_p}'", f"the directory already exists: '{_p}'"));
         }
         if parents { os.makedirs(_p); } else { os.mkdir(_p); }
     }

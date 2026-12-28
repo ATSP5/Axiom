@@ -1,0 +1,42 @@
+## Tensors: n-dimensional arrays on the CPU and on an NVIDIA card. The same code runs on both.
+import time;
+
+# ---------- basics ----------
+a = tensor([[1, 2, 3], [4, 5, 6]]);
+print(a, a.shape, a.dtype, a.device);
+print("a * 10 + 1 =", a * 10 + 1);
+print("column 1:", a[:, 1], " last row:", a[-1]);
+print("row sums:", a.sum(axis = 1), " mean:", a.mean(), " position of the maximum:", a.argmax());
+print("a @ a.T =", a @ a.T);
+
+# a slice is a view: changing the slice changes the tensor
+first = a[0];
+first[:] = 0;
+a[a > 4] = -1;
+print("after the changes:", a.to_list());
+
+# a shape in a type is checked on assignment and when an argument is passed
+weights: tensor<f32, 2, 3> = tensor.ones();
+print(weights.shape, weights.dtype);
+fun(f64) trace2(m: tensor<f64, 2, 2>) { return m[0, 0] + m[1, 1]; }
+try { trace2(tensor.eye(3)); } except TypeError as e { print("error:", str(e).split(", got")[0]); }
+
+# ---------- linear regression by gradient descent ----------
+fun train(device, n = 200_000, steps = 200) {
+    tensor.seed(1);
+    X = tensor.randn<f32>(n, 3, device = device);
+    noise = tensor.randn<f32>(n, device = device) * 0.1;
+    expected = tensor<f32>([2.0, -1.0, 0.5], device = device);
+    y = X @ expected + noise;
+    w = tensor.zeros<f32>(3, device = device);
+    t = time.perf_counter();
+    for i in range(steps) {
+        err = X @ w - y;
+        w = w - (X.T @ err) * (0.1 / n);
+    }
+    result = [round(v, 2) for v in w.to_list()];      # reading the values waits for the card
+    print(f"{device}: w = {result}, {steps} steps in {(time.perf_counter() - t) * 1000:.0f} ms");
+}
+
+train("cpu");
+if cuda.is_available() { train("gpu"); } else { print("No NVIDIA card: skipping the GPU run."); }

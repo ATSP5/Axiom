@@ -8,8 +8,6 @@ and built-in matrices. Typed numeric functions marked `@jit` are compiled to nat
 > **Status: early (0.2).** Programs run in a tree-walking interpreter with roughly CPython's speed; only
 > `@jit` / `@aot` / `@parallel` functions run natively, and `@cuda` kernels
 > run on NVIDIA cards. The syntax may change.
-> Compiler messages are in Polish by default (`--lang=en` switches most of them to English), and so are the
-> specification and the examples.
 
 ```axiom
 struct Person { name: str; age: int; }
@@ -71,18 +69,20 @@ test "largest picks the maximum" { assert(largest([1, 5, 2]) == 5); }
 
 ```powershell
 .\build.bat
-.\bin\axiom.exe --lang=en examples\hello.ax
-.\bin\axiom.exe --lang=en                       # interactive console
+.\bin\axiom.exe examples\hello.ax
+.\bin\axiom.exe                       # interactive console
 ```
 
 **Linux and macOS** (CMake 3.16+ and a C++20 compiler):
 
 ```sh
 cmake -B build && cmake --build build
-./bin/axiom --lang=en examples/hello.ax
+./bin/axiom examples/hello.ax
 ```
 
-There are no prebuilt binaries yet. Set `AXIOM_LANG=en` to make English the default.
+There are no prebuilt binaries yet. Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
+
+Next: the [language guide](docs/spec.en.md) and the [examples](#examples).
 
 ## Checks before running
 
@@ -203,8 +203,8 @@ print(y.mean(), (y > 0).sum(), x[:10, 0].to_list());
 They have views, broadcasting, reductions by axis, and shapes in types (`tensor<f32, 3, ?>`, checked at run time).
 Mixing devices is an error; nothing is moved or computed elsewhere silently.
 
-See [tensory.ax](examples/tensory.ax), [cuda_redukcja.ax](examples/cuda_redukcja.ax) and
-[cuda_strumienie.ax](examples/cuda_strumienie.ax). [cuda.ax](examples/cuda.ax) draws a Mandelbrot set. The same computation at
+See [tensors.ax](examples/tensors.ax), [cuda_reduction.ax](examples/cuda_reduction.ax) and
+[cuda_streams.ax](examples/cuda_streams.ax). [cuda.ax](examples/cuda.ax) draws a Mandelbrot set. The same computation at
 2048×2048 with up to 1000 iterations took 42 ms on an
 RTX 5070 Laptop GPU and 150 ms with `@jit` on all cores of a Ryzen 9 8940HX. Tested only on that card, under Windows.
 
@@ -246,10 +246,28 @@ The full list is in [docs/implementacja.md](docs/implementacja.md) (Polish).
 
 ## Documentation
 
-- [Language specification](docs/spec.md) (Polish; planned features are marked)
+- [Language guide](docs/spec.en.md)
+- [Full specification](docs/spec.md) (Polish; planned features are marked)
 - [Grammar](docs/grammar.ebnf)
 - [Implementation status](docs/implementacja.md) (Polish)
-- [Examples](examples/)
+
+## Examples
+
+| File | Shows |
+|---|---|
+| [hello.ax](examples/hello.ax) | a first script |
+| [tour.ax](examples/tour.ax) | most of the language in one file |
+| [classes.ax](examples/classes.ax), [members.ax](examples/members.ax) | structs, enums, `match`, inheritance; properties, access modifiers, overloading |
+| [generics.ax](examples/generics.ax), [linq.ax](examples/linq.ax) | generic types and constraints; queries |
+| [generators.ax](examples/generators.ax) | generators, exceptions, properties |
+| [ownership.ax](examples/ownership.ax) | `mut`, `move`, `needs` |
+| [concurrency.ax](examples/concurrency.ax) | `spawn`, `async` / `await`, channels, timeouts |
+| [tests.ax](examples/tests.ax) | tests and property tests |
+| [numbers.ax](examples/numbers.ax), [matrices.ax](examples/matrices.ax) | complex numbers, ranges, bytes; linear equations, regression, a plot |
+| [native.ax](examples/native.ax) | `@jit`, `parallel for`, `@parallel` |
+| [tensors.ax](examples/tensors.ax) | tensors on the CPU and the GPU |
+| [cuda.ax](examples/cuda.ax), [cuda_reduction.ax](examples/cuda_reduction.ax), [cuda_streams.ax](examples/cuda_streams.ax) | GPU kernels, shared memory and atomics, streams and several cards |
+| [guessing_game.ax](examples/guessing_game.ax) | an interactive game |
 
 ## Tests
 

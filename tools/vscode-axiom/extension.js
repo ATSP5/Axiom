@@ -78,7 +78,7 @@ function startServer(context) {
     try {
         server = cp.spawn(exe, ['lsp'], { cwd: (vscode.workspace.workspaceFolders || [])[0]?.uri.fsPath });
     } catch (e) {
-        vscode.window.showWarningMessage(`Axiom: nie można uruchomić serwera języka (${exe}): ${e.message}`);
+        vscode.window.showWarningMessage(`Axiom: cannot start the language server (${exe}): ${e.message}`);
         return;
     }
     server.on('error', (e) => {
@@ -194,13 +194,13 @@ function activate(context) {
                     const ed = vscode.window.activeTextEditor;
                     if (ed && ed.document.languageId === 'axiom') {
                         config.type = 'axiom';
-                        config.name = 'Axiom: debuguj bieżący plik';
+                        config.name = 'Axiom: debug current file';
                         config.request = 'launch';
                         config.program = '${file}';
                     }
                 }
                 if (!config.program) {
-                    return vscode.window.showInformationMessage('Axiom: brak pliku do debugowania').then(() => undefined);
+                    return vscode.window.showInformationMessage('Axiom: no file to debug').then(() => undefined);
                 }
                 return config;
             },

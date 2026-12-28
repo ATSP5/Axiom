@@ -50,7 +50,7 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/stdlib.cpp` | Moduły `json`, `re`, `datetime`, `os`, `os.path`, `shutil`, `glob`, `subprocess`, `base64`, `hashlib`, `uuid`, `statistics`, `csv`, `itertools`, `functools` |
 | `src/query.cpp` | LINQ: `from … select`, `.where().select()…`, tryb `parallel`/`.par()` |
 | `src/builtins.cpp` | Funkcje i typy wbudowane, metody `str`/`list`/`dict`/`set`/`file`, moduły `math`, `time`, `random`, `sys`, `os` |
-| `src/i18n.cpp` | Komunikaty po angielsku (`AXIOM_LANG=en`, `--lang=en`) |
+| `src/i18n.cpp` | Tłumaczenie komunikatów na angielski, domyślny język (polski: `AXIOM_LANG=pl`, `--lang=pl`) |
 | `src/tools.*` | `axiom fmt` (axfmt), `axiom doc` (axdoc), `axiom migrate` (Python → Axiom) |
 | `src/lsp.cpp`, `src/json.h` | Serwer języka (`axiom lsp`) |
 | `src/dap.cpp` | Debugger (`axiom dap`, Debug Adapter Protocol) |

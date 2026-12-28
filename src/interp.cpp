@@ -3384,7 +3384,7 @@ void Interp::execImportFrom(Node* s, const EnvRef& env) {
 int Interp::runFile(const std::string& path) {
     std::string src;
     if (!readFile(path, src)) {
-        std::fprintf(stderr, "axiom: nie można otworzyć pliku '%s'\n", path.c_str());
+        std::fprintf(stderr, "axiom: %s%s'\n", tr("nie można otworzyć pliku '").c_str(), path.c_str());
         return 2;
     }
     scriptDir = dirOf(path);

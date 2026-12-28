@@ -396,8 +396,8 @@ Value chanNext(Interp& I, Value self, Args&) {
 }
 Value chanRepr(Interp&, Value self, Args&) {
     ChanView c = cv(self);
-    return mkStr("Channel(pojemność=" + std::to_string(c.cap->i) + ", w buforze=" + std::to_string(c.buf->items.size()) +
-                 (c.closed->b ? ", zamknięty)" : ")"));
+    return mkStr(tr("Channel(pojemność=") + std::to_string(c.cap->i) + tr(", w buforze=") + std::to_string(c.buf->items.size()) +
+                 (c.closed->b ? tr(", zamknięty)") : std::string(")")));
 }
 
 // ---------------------------------------------------------------- Semaphore / Barrier / Event

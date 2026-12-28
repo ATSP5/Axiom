@@ -37,12 +37,12 @@ fun(int) _oct(pole: bytes) {
 fun _str(pole: bytes) { i = pole.find(b"\x00"); return (pole if i < 0 else pole[:i]).decode("utf-8", "replace"); }
 fun _pole(tekst: str, n: int) {
     b = tekst.encode();
-    if len(b) > n { raise ValueError(f"tarfile: wartość '{tekst}' jest za długa (maks. {n} bajtów)"); }
+    if len(b) > n { raise ValueError(_tr(f"tarfile: wartość '{tekst}' jest za długa (maks. {n} bajtów)", f"tarfile: value '{tekst}' is too long (max. {n} bytes)")); }
     return b + b"\x00" * (n - len(b));
 }
 fun _liczba(x: int, n: int) {
     t = f"{x:o}";
-    if len(t) > n - 1 { raise ValueError("tarfile: liczba za duża dla nagłówka ustar"); }
+    if len(t) > n - 1 { raise ValueError(_tr("tarfile: liczba za duża dla nagłówka ustar", "tarfile: number too large for a ustar header")); }
     return ("0" * (n - 1 - len(t)) + t).encode() + b"\x00";
 }
 
@@ -51,7 +51,7 @@ fun _naglowek(ti: TarInfo) {
     nazwa = ti.name; prefiks = "";
     if len(nazwa.encode()) > 100 {   # długie ścieżki: prefiks (155) + nazwa (100)
         i = nazwa.rfind("/", 0, 156);
-        if i <= 0 or len(nazwa[i + 1:].encode()) > 100 { raise ValueError(f"tarfile: ścieżka za długa: {nazwa}"); }
+        if i <= 0 or len(nazwa[i + 1:].encode()) > 100 { raise ValueError(_tr(f"tarfile: ścieżka za długa: {nazwa}", f"tarfile: path too long: {nazwa}")); }
         prefiks = nazwa[:i]; nazwa = nazwa[i + 1:];
     }
     h = _pole(nazwa, 100) + _liczba(ti.mode, 8) + _liczba(ti.uid, 8) + _liczba(ti.gid, 8) + _liczba(ti.size, 12) + _liczba(ti.mtime, 12);
@@ -72,27 +72,27 @@ class TarFile {
                 surowe = b"";
                 with _otworz(nazwa, "rb") as f { surowe = f.read(); }
                 if len(surowe) >= 2 and surowe[0] == 31 and surowe[1] == 139 {
-                    if tryb == "a" { raise ValueError("tarfile: dopisywanie do skompresowanego archiwum nie jest obsługiwane"); }
+                    if tryb == "a" { raise ValueError(_tr("tarfile: dopisywanie do skompresowanego archiwum nie jest obsługiwane", "tarfile: appending to a compressed archive is not supported")); }
                     surowe = gzip.decompress(surowe);
-                } elif tryb == "r:gz" { raise ReadError("tarfile: plik nie jest skompresowany gzip"); }
+                } elif tryb == "r:gz" { raise ReadError(_tr("tarfile: plik nie jest skompresowany gzip", "tarfile: the file is not gzip-compressed")); }
                 this._dane = surowe;
                 _wczytaj();
                 if tryb == "a" { this._dane = this._dane[:_koniec]; }
             }
         }
-        if not (tryb in ("r", "r:", "r:gz", "r:*", "w", "w:", "w:gz", "a")) { raise ValueError(f"tarfile: nieznany tryb '{tryb}'"); }
+        if not (tryb in ("r", "r:", "r:gz", "r:*", "w", "w:", "w:gz", "a")) { raise ValueError(_tr(f"tarfile: nieznany tryb '{tryb}'", f"tarfile: unknown mode '{tryb}'")); }
     }
     met _wczytaj() {
         poz = 0;
         n = len(_dane);
         this._koniec = 0;
         dlugaNazwa = none;
-        if n > 0 and n < 512 { raise ReadError("tarfile: plik jest za krótki na archiwum tar"); }
+        if n > 0 and n < 512 { raise ReadError(_tr("tarfile: plik jest za krótki na archiwum tar", "tarfile: the file is too short for a tar archive")); }
         while poz + 512 <= n {
             h = _dane[poz:poz + 512];
             if h == b"\x00" * 512 { break; }
             suma = _oct(h[148:156]);
-            if suma != sum(h[:148]) + 256 + sum(h[156:]) { raise ReadError(f"tarfile: uszkodzony nagłówek (pozycja {poz})"); }
+            if suma != sum(h[:148]) + 256 + sum(h[156:]) { raise ReadError(_tr(f"tarfile: uszkodzony nagłówek (pozycja {poz})", f"tarfile: corrupted header (position {poz})")); }
             ti = TarInfo(_str(h[0:100]));
             prefiks = _str(h[345:500]) if h[257:262] == b"ustar" else "";
             if prefiks != "" { ti.name = prefiks + "/" + ti.name; }
@@ -114,8 +114,8 @@ class TarFile {
         }
     }
     met _sprawdz(zapis: bool) {
-        if _zamkniety { raise ValueError("tarfile: archiwum jest zamknięte"); }
-        if zapis and mode.startswith("r") { raise OSError("tarfile: archiwum otwarte tylko do odczytu"); }
+        if _zamkniety { raise ValueError(_tr("tarfile: archiwum jest zamknięte", "tarfile: the archive is closed")); }
+        if zapis and mode.startswith("r") { raise OSError(_tr("tarfile: archiwum otwarte tylko do odczytu", "tarfile: the archive is open for reading only")); }
     }
     ## Lista wpisów (TarInfo).
     met getmembers() { _sprawdz(false); return list(_wpisy); }
@@ -124,7 +124,7 @@ class TarFile {
     ## Wpis o podanej nazwie (KeyError, gdy brak).
     met getmember(nazwa: str) {
         for w in reversed(_wpisy) { if w.name == nazwa or w.name.rstrip("/") == nazwa.rstrip("/") { return w; } }
-        raise KeyError(f"tarfile: w archiwum nie ma '{nazwa}'");
+        raise KeyError(_tr(f"tarfile: w archiwum nie ma '{nazwa}'", f"tarfile: the archive has no '{nazwa}'"));
     }
     ## Zawartość pliku z archiwum (bytes); dla katalogów none.
     met extractfile(wpis) {
@@ -151,7 +151,7 @@ class TarFile {
     met _bezpieczna(cel: str, nazwa: str) {
         n = nazwa.replace("\\", "/");
         if n.startswith("/") or ".." in n.split("/") or (len(n) > 1 and n[1] == ":") {
-            raise ValueError(f"tarfile: niebezpieczna ścieżka w archiwum: '{nazwa}'");
+            raise ValueError(_tr(f"tarfile: niebezpieczna ścieżka w archiwum: '{nazwa}'", f"tarfile: unsafe path in the archive: '{nazwa}'"));
         }
         return os.path.join(cel, n);
     }

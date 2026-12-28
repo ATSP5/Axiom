@@ -2,7 +2,7 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Axiom: uruchom bieżący plik",
+            "label": "Axiom: run current file",
             "type": "process",
             "command": "${workspaceFolder}\\bin\\axiom.exe",
             "args": ["${file}"],
@@ -16,7 +16,7 @@
             }
         },
         {
-            "label": "Axiom: testy bieżącego pliku",
+            "label": "Axiom: test current file",
             "type": "process",
             "command": "${workspaceFolder}\\bin\\axiom.exe",
             "args": ["test", "${file}"],
@@ -25,20 +25,20 @@
             "problemMatcher": []
         },
         {
-            "label": "Axiom: sformatuj bieżący plik",
+            "label": "Axiom: format current file",
             "type": "process",
             "command": "${workspaceFolder}\\bin\\axiom.exe",
             "args": ["fmt", "${file}"],
             "problemMatcher": []
         },
         {
-            "label": "Axiom: zbuduj interpreter",
+            "label": "Axiom: build the interpreter",
             "type": "process",
             "command": "${workspaceFolder}\\build.bat",
             "problemMatcher": "$msCompile"
         },
         {
-            "label": "Axiom: testy interpretera",
+            "label": "Axiom: interpreter tests",
             "type": "process",
             "command": "powershell",
             "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tests\\run_tests.ps1"],
@@ -46,7 +46,7 @@
             "problemMatcher": []
         },
         {
-            "label": "Axiom: zainstaluj rozszerzenie VS Code",
+            "label": "Axiom: install the VS Code extension",
             "type": "process",
             "command": "powershell",
             "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\install-vscode.ps1"],

@@ -1,0 +1,23 @@
+## A game: guess a number from 1 to 100.
+import random;
+
+fun(i32) main() {
+    secret = random.randint(1, 100);
+    tries = 0;
+    print("Guess a number from 1 to 100!");
+    while true {
+        text = input("Your number: ");
+        if not text.strip().isdigit() {
+            print("That is not a number.");
+            continue;
+        }
+        x = int(text);
+        tries += 1;
+        if x < secret { print("Too low."); }
+        elif x > secret { print("Too high."); }
+        else {
+            print(f"Well done! You needed {tries} tries.");
+            return 0;
+        }
+    }
+}

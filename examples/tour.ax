@@ -1,0 +1,166 @@
+## A tour of Axiom in one file: { } mark blocks, ';' ends a statement, indentation has no meaning.
+## The GPU part runs on an NVIDIA card; without one the program skips it.
+## Simpler examples to start with: hello.ax, classes.ax, linq.ax.
+
+import math;
+from collections import deque;
+
+const N = 1 << 20;
+
+# ---------- dynamic and static typing ----------
+x = 10;
+x = "hello";
+a: i32 = 10;
+b: f32 = 12.5;
+
+# ---------- functions and JIT ----------
+@jit
+fun(f32) calculate(x: f32, y: f32) {
+    return x * y + 10.0;
+}
+
+fun(int) fib(n: int) {
+    a, b = 0, 1;
+    for _ in range(0, n) { a, b = b, a + b; }
+    return a;
+}
+
+# ---------- classes and structs ----------
+class Animal {
+    con(name: str) { this.name = name; }
+    met(str) sound() { return "..."; }
+}
+
+class Dog(Animal) {
+    con(name: str) { super().con(name); }
+    met(str) sound() { return "Woof!"; }
+}
+
+@layout(c)
+struct Point3 {
+    x: f32;
+    y: f32;
+    z: f32;
+}
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+fun(Result<f64, str>) divide(a: f64, b: f64) {
+    if b == 0.0 { return Result.Err("division by zero"); }
+    return Result.Ok(a / b);
+}
+
+# ---------- pattern matching ----------
+fun(str) classify(v) {
+    return match v {
+        case 0 => "zero",
+        case int() if v < 0 => "negative integer",
+        case int() | float() => "number",
+        case [head, *_] => f"list starting with {head}",
+        case _ => "something else"
+    };
+}
+
+# ---------- parallelism ----------
+@parallel
+fun(f32) twice(x: f32) { return x * 2; }
+
+fun(f32) sum_of_squares(data: tensor<f32, ?>) {
+    s: f32 = 0;
+    parallel for i in range(0, data.len) reduce(+: s) {
+        s += data[i] * data[i];
+    }
+    return s;
+}
+
+# ---------- queries (LINQ) ----------
+class Person {
+    con(name: str, city: str, age: i32) {
+        this.name = name; this.city = city; this.age = age;
+    }
+}
+
+fun statistics(people: list[Person]) {
+    # query syntax, single-threaded
+    adults = from p in people
+             where p.age >= 18
+             orderby p.age desc, p.name
+             select (p.name, p.age);
+
+    # grouping with a continuation
+    cities = from p in people
+             group p by p.city into g
+             where g.count() >= 2
+             select (city = g.key, average = g.average(_.age));
+
+    # method syntax with a placeholder
+    oldest  = people.max_by(_.age);
+    k_names = people.where(_.name.startswith("K")).select(_.name).to_list();
+
+    # multi-threaded: query syntax and method syntax
+    checked = parallel from p in people
+              where slow_check(p)
+              select p.name;
+    count = people.par(threads = 4).count(lambda p => slow_check(p));
+
+    for p in adults { print(f"{p.name}: {p.age}"); }
+    for c in cities { print(f"{c.city}: {c.average:.1f}"); }
+    print(oldest.name, k_names, sorted(checked), count);
+}
+
+fun(bool) slow_check(p: Person) { return p.age % 7 != 0; }
+
+# ---------- GPU ----------
+@cuda
+fun add_vectors(A: buffer<f32>, B: buffer<f32>, mut C: buffer<f32>, n: i32) {
+    i = gpu.global_id(0);
+    if i < n { C[i] = A[i] + B[i]; }
+}
+
+# ---------- FFI ----------
+extern "C" from "libm" {
+    fun(f64) cbrt(x: f64);
+}
+
+# ---------- entry point ----------
+async fun(i32) main(args: list[str]) needs ffi {
+    print(calculate(b, 2.0), [classify(v) for v in [0, -7, 2.5, [1, 2], "x"]]);
+
+    data = tensor.ones<f32>(N) * 0.5;
+    cpu_task = spawn sum_of_squares(twice(data));
+
+    if cuda.is_available() {
+        A = tensor.rand<f32>(N).to(gpu);            # copied from the CPU to the card
+        B = tensor.rand<f32>(N, device = gpu);      # created directly on the card
+        C = tensor.empty<f32>(N, device = gpu);
+        gpu_task = cuda.launch(add_vectors, grid = N / 256, block = 256)(A, B, C, N);
+        await gpu_task;                             # the CPU is not blocked while the card works
+        print("C == A + B on the card:", (C == A + B).all());
+    } else {
+        print("No NVIDIA card: skipping the @cuda kernel.");
+    }
+    print(f"sum of squares = {await cpu_task}");
+
+    statistics([Person("Anna", "Krakow", 31), Person("Karol", "Krakow", 40), Person("Eve", "Gdansk", 17), Person("Kate", "Gdansk", 28)]);
+
+    queue = deque();
+    for x in [3, 1, 2] { queue.append(x); }
+    print("first in the queue:", queue.popleft(), "| point:", Point3(1.0, 2.0, 3.0), "| pi:", round(math.pi, 3));
+
+    try {
+        match divide(1.0, 0.0) {
+            case Result.Ok(v)  => print(v),
+            case Result.Err(e) => raise ValueError(e)
+        }
+    } except ValueError as e {
+        print(f"error: {e}");
+    } finally {
+        print(f"cbrt(27) = {cbrt(27.0)}, fib(30) = {fib(30)}");
+    }
+
+    for z in [Animal("Generic"), Dog("Rex")] { print(z.sound()); }
+    return 0;
+}

@@ -33,7 +33,7 @@ class Template {
             koniec = i + 1;
             if i + 1 < len(s) and s[i + 1] == "{" {
                 zamk = s.find("}", i);
-                if zamk < 0 { raise ValueError("Template: brak zamykającego '}'"); }
+                if zamk < 0 { raise ValueError(_tr("Template: brak zamykającego '}'", "Template: missing closing '}'")); }
                 nazwa = s[i + 2:zamk];
                 koniec = zamk + 1;
             } else {

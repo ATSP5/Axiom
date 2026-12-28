@@ -697,7 +697,7 @@ std::string Interp::repr(const Value& v) {
         }
         case Kind::Task: {
             auto* t = as<TaskObj>(v);
-            if (!t->done) return "<task " + t->name + ": w toku>";
+            if (!t->done) return "<task " + t->name + tr(": w toku>");
             return t->failed ? "<task: błąd>" : "<task: " + repr(t->result) + ">";
         }
         case Kind::File: return "<file '" + as<FileObj>(v)->path + "'>";

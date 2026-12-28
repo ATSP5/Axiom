@@ -1,0 +1,49 @@
+## C#-style classes: access modifiers, properties, static and readonly fields,
+## method overloading and tests (run: axiom test examples/members.ax).
+
+class Account {
+    private balance: f64 = 0;
+    static opened: int = 0;
+    readonly number: int;
+    prop owner: str { get; set; } = "?";
+    prop funds: f64 => balance;
+
+    con(number: int, owner: str) {
+        this.number = number;
+        this.owner = owner;
+        opened += 1;
+    }
+
+    ## Deposits an amount (overloaded: a number or a text such as "50.5 USD").
+    met deposit(amount: f64) {
+        if amount <= 0 { raise ValueError("the amount must be positive"); }
+        balance += amount;
+    }
+    met deposit(text: str) {
+        parts = text.split();
+        deposit(float(parts[0]));
+    }
+
+    met(str) __str__() { return f"Account {number} ({owner}): ${balance:.2f}"; }
+}
+
+acc = Account(1, "Eve");
+acc.deposit(100);
+acc.deposit("50.5 USD");
+print(acc, "| accounts:", Account.opened, "| funds:", acc.funds);
+
+try { print(acc.balance); } except AttributeError as e { print("Not allowed:", e); }
+try { acc.number = 2; } except AttributeError as e { print("Not allowed:", e); }
+
+add = (a, b) => a + b;
+print("Total funds:", [Account(2, "Jan"), acc].select(x => x.funds).aggregate(0.0, add));
+
+test "a deposit increases the funds" {
+    t = Account(10, "Test");
+    t.deposit(5);
+    assert(t.funds == 5.0);
+}
+test "a negative deposit is an error" {
+    t = Account(11, "Test");
+    try { t.deposit(-1); assert(false, "no exception"); } except ValueError { }
+}

@@ -23,7 +23,7 @@ class Fraction {
             while licznik != math.floor(licznik) { licznik = licznik * 2; mianownik = mianownik * 2; }
             licznik = int(licznik);
         }
-        if mianownik == 0 { raise ZeroDivisionError("Fraction: mianownik równy zero"); }
+        if mianownik == 0 { raise ZeroDivisionError(_tr("Fraction: mianownik równy zero", "Fraction: the denominator is zero")); }
         if mianownik < 0 { licznik = -licznik; mianownik = -mianownik; }
         d = math.gcd(abs(licznik), mianownik);
         this.numerator = licznik // d;

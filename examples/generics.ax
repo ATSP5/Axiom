@@ -1,0 +1,62 @@
+## C#-style generic types: List<T>, Dict<K, V>, generic classes and functions.
+
+# ---------- collections that check the type of their elements ----------
+numbers = List<int>();
+numbers.append(3); numbers.append(1); numbers += [2];
+print("numbers:", numbers, "sorted:", numbers.order_by(_).to_list());
+try {
+    numbers.append("four");
+} except TypeError as e {
+    print("error:", e);
+}
+
+grades = Dict<str, List<int>>();
+grades["Eve"] = [5, 4];
+grades["Jan"] = [3];
+for (name, marks) in grades.items() { print(f"{name}: average {marks.average():.2f}"); }
+
+# ---------- a generic class ----------
+class Pair<K, V> {
+    key: K;
+    val: V;
+    con(k: K, v: V) { key = k; val = v; }
+    met(str) __repr__() { return f"({key} => {val})"; }
+}
+
+class Store<T> {
+    items: List<T>;
+    con() { items = List<T>(); }
+    met add(x: T) { items.append(x); return this; }
+    met(T?) largest() { return items.max() if items else none; }
+    met(Store<U>) convert<U>(f) {                 # a generic method
+        result = Store<U>();
+        for x in items { result.add(f(x)); }
+        return result;
+    }
+    met(int) __len__() { return len(items); }
+}
+
+s = Store<int>().add(7).add(42).add(13);
+print(type(s).__name__, "size", len(s), "max", s.largest());
+texts = s.convert<str>(lambda x => f"#{x}");
+print(type(texts).__name__, texts.items);
+try {
+    s.add("text");
+} except TypeError as e {
+    print("error:", e);
+}
+print(Pair<str, f64>("pi", 3.14159), isinstance(s, Store<int>), isinstance(s, Store<str>));
+
+# ---------- generic functions, type inference and constraints ----------
+fun(T) larger<T>(a: T, b: T) { return a if a > b else b; }
+print("larger:", larger(3, 7), larger("ann", "bob"), larger(2.5, 1), larger<f64>(1, 2));
+
+interface Named { met(str) name(); }
+class Dog { met(str) name() { return "Rex"; } }
+class Cat { met(str) name() { return "Tom"; } }
+
+fun(str) introduce<T: Named>(animals: List<T>) {
+    return ", ".join(animals.select(_.name()).to_list());
+}
+print("dogs:", introduce([Dog(), Dog()]));                 # T is inferred: Dog
+print("animals:", introduce<Named>([Dog(), Cat()]));       # no common base class, so name the type

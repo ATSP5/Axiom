@@ -84,10 +84,10 @@ bin\axiom.exe fmt [--check] plik.ax   # formatter (axfmt)
 bin\axiom.exe doc plik.ax -o doc.md   # dokumentacja z komentarzy ## (axdoc)
 bin\axiom.exe migrate skrypt.py       # konwersja z Pythona (z raportem miejsc do poprawy)
 bin\axiom.exe migrate skrypt.m        # konwersja z MATLAB-a / Octave (jw.)
-bin\axiom.exe --lang=en plik.ax       # komunikaty po angielsku (albo AXIOM_LANG=en)
+bin\axiom.exe --lang=pl plik.ax       # komunikaty po polsku (albo AXIOM_LANG=pl); domyślnie są angielskie
 ```
 
-Skrypty interaktywne (np. `examples\zgadywanka.ax`, które używa `input`) uruchamiaj w terminalu,
+Skrypty interaktywne (np. `examples\guessing_game.ax`, które używa `input`) uruchamiaj w terminalu,
 bo potrzebują wejścia z klawiatury.
 
 ## VS Code
@@ -105,7 +105,7 @@ Po ponownym uruchomieniu VS Code i otwarciu folderu projektu (**File → Open Fo
   zmiana nazwy (F2), konspekt pliku, formatowanie (Shift+Alt+F),
 - **debugger** (`axiom dap`): F5 na pliku `.ax`, punkty przerwania (także warunkowe), krokowanie
   (F10/F11/Shift+F11), stos wywołań, zmienne z rozwijaniem list i obiektów, konsola debugowania,
-- polecenia (Ctrl+Shift+P): *Axiom: uruchom bieżący plik*, *uruchom testy*, *konsola interaktywna*,
+- polecenia (Ctrl+Shift+P): *Axiom: Run Current File*, *Run Tests*, *Interactive Console (REPL)*,
 - zadania z `.vscode/tasks.json`: **Ctrl+Shift+B** uruchamia bieżący plik (błędy składni trafiają do
   panelu *Problems*), a *Terminal → Run Task…* oferuje testy, formatowanie, budowanie interpretera
   i instalację rozszerzenia.
@@ -125,32 +125,34 @@ Na GitHubie testy uruchamia `.github/workflows/ci.yml` (Windows, Linux, macOS).
 
 ## Dokumentacja
 
-- [docs/spec.md](docs/spec.md): specyfikacja języka (z oznaczeniem rzeczy planowanych)
+- [docs/spec.md](docs/spec.md): specyfikacja języka (z oznaczeniem rzeczy planowanych); [skrót po angielsku](docs/spec.en.md)
 - [docs/grammar.ebnf](docs/grammar.ebnf): gramatyka
 - [docs/implementacja.md](docs/implementacja.md): co działa i jakie są ograniczenia
 
 ## Przykłady
 
+Komentarze i nazwy w przykładach są po angielsku.
+
 | Plik | Co pokazuje |
 |---|---|
 | `examples/hello.ax` | pierwszy skrypt |
 | `examples/linq.ax` | zapytania LINQ: składnia zapytań, metod, wariant równoległy |
-| `examples/klasy.ax` | `struct`, `enum` z danymi, `match`, wyjątki, `con`/`met`/`fun`, pola bez `this.`, dziedziczenie |
-| `examples/skladowe.ax` | modyfikatory dostępu, właściwości, `static`, `readonly`, przeciążanie, testy |
-| `examples/zgadywanka.ax` | interaktywna gra (`input`, `random`, `main`) |
-| `examples/generyki.ax` | `List<T>`, `Dict<K, V>`, klasy i funkcje generyczne, wnioskowanie, ograniczenia |
-| `examples/obliczenia.ax` | liczby zespolone, zakresy zmiennoprzecinkowe, bajty |
-| `examples/macierze.ax` | macierze, układ równań, regresja, wykres SVG |
-| `examples/pokaz.ax` | przegląd całego języka w jednym pliku |
+| `examples/classes.ax` | `struct`, `enum` z danymi, `match`, wyjątki, `con`/`met`/`fun`, pola bez `this.`, dziedziczenie |
+| `examples/members.ax` | modyfikatory dostępu, właściwości, `static`, `readonly`, przeciążanie, testy |
+| `examples/guessing_game.ax` | interaktywna gra (`input`, `random`, `main`) |
+| `examples/generics.ax` | `List<T>`, `Dict<K, V>`, klasy i funkcje generyczne, wnioskowanie, ograniczenia |
+| `examples/numbers.ax` | liczby zespolone, zakresy zmiennoprzecinkowe, bajty |
+| `examples/matrices.ax` | macierze, układ równań, regresja, wykres SVG |
+| `examples/tour.ax` | przegląd całego języka w jednym pliku |
 | `examples/cuda.ax` | kernel GPU: zbiór Mandelbrota na karcie NVIDIA |
-| `examples/cuda_redukcja.ax` | GPU: suma w blokach (pamięć wspólna, bariera), histogram z atomikami, wyjątek z karty |
-| `examples/cuda_strumienie.ax` | GPU: tensory w kernelach, własne strumienie, wiele kart |
-| `examples/tensory.ax` | tensory na CPU i GPU: wycinki, redukcje, regresja liniowa |
-| `examples/natywne.ax` | `@jit`, `parallel for`, `@parallel` |
-| `examples/zadania.ax` | `spawn`, `async`/`await`, kanały, limit czasu |
-| `examples/generatory.ax` | generatory, własne wyjątki, właściwości |
-| `examples/wlasnosc.ax` | `mut`, `move`, `needs` |
-| `examples/testy.ax` | testy i testy własności |
+| `examples/cuda_reduction.ax` | GPU: suma w blokach (pamięć wspólna, bariera), histogram z atomikami, wyjątek z karty |
+| `examples/cuda_streams.ax` | GPU: tensory w kernelach, własne strumienie, wiele kart |
+| `examples/tensors.ax` | tensory na CPU i GPU: wycinki, redukcje, regresja liniowa |
+| `examples/native.ax` | `@jit`, `parallel for`, `@parallel` |
+| `examples/concurrency.ax` | `spawn`, `async`/`await`, kanały, limit czasu |
+| `examples/generators.ax` | generatory, własne wyjątki, właściwości |
+| `examples/ownership.ax` | `mut`, `move`, `needs` |
+| `examples/tests.ax` | testy i testy własności |
 
 ## Status
 

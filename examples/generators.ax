@@ -1,0 +1,60 @@
+## Generators, exceptions and properties.
+
+# ---------- generators: a value is computed only when someone asks for it ----------
+fun fibonacci() {
+    a, b = 0, 1;
+    while true { yield a; a, b = b, a + b; }
+}
+fun first(source, n: int) {
+    for x in source { if n == 0 { return; } yield x; n -= 1; }
+}
+print(list(first(fibonacci(), 12)));
+
+# a pipeline: lines -> numbers -> moving average; only the window is kept in memory
+fun lines() { yield from ["10", "12", "oops", "11", "15", "14"]; }
+fun numbers(source) {
+    for nr, line in enumerate(source) {
+        try { yield float(line); } except ValueError { print(f"  skipping line {nr + 1}: {line!r}"); }
+    }
+}
+fun moving_average(source, window: int) {
+    recent = [];
+    for x in source {
+        recent.append(x);
+        if len(recent) > window { recent.pop(0); }
+        if len(recent) == window { yield sum(recent) / window; }
+    }
+}
+print([round(x, 2) for x in moving_average(numbers(lines()), 3)]);
+
+# ---------- properties and your own exceptions ----------
+class InsufficientFunds(Exception) { }
+
+class Account {
+    private balance: f64 = 0;
+    prop funds: f64 => balance;                   # read only
+    prop limit: f64 {                             # read and checked write
+        get { return _limit; }
+        set { if value < 0 { raise ValueError("the limit cannot be negative"); } _limit = value; }
+    }
+    private _limit: f64 = 0;
+
+    met deposit(amount: f64) { balance += amount; }
+    met withdraw(amount: f64) {
+        if balance - amount < -_limit { raise InsufficientFunds(f"${amount - balance - _limit:.2f} short"); }
+        balance -= amount;
+    }
+}
+
+acc = Account();
+acc.deposit(100);
+for amount in [60.0, 60.0] {
+    try { acc.withdraw(amount); }
+    except InsufficientFunds as e { print("refused:", e); }
+    else { print("withdrawn", amount); }
+    finally { print("funds:", acc.funds); }
+}
+try { acc.limit = -5; } except ValueError as e { print("error:", e); }
+acc.limit = 50;
+acc.withdraw(60);
+print("funds:", acc.funds);
