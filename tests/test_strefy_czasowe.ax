@@ -45,6 +45,9 @@ try { print(datetime(2026, 1, 1) - datetime(2026, 1, 1, tzinfo = UTC)); } except
 try { ZoneInfo("Mars/Olympus"); } except KeyError as x { print("KeyError:", x); }
 try { datetime(2026, 1, 1, tzinfo = "UTC"); } except TypeError as x { print("TypeError:", x); }
 try { timezone(timedelta(hours = 25)); } except ValueError as x { print("ValueError:", x); }
+for k in ["America/New_York", "Asia/Kolkata", "America/Sao_Paulo", "Europe/Dublin", "Australia/Lord_Howe", "UTC"] {      # skróty bez wpływu języka systemu
+    print(k, datetime(2026, 1, 15, tzinfo = ZoneInfo(k)).tzname(), datetime(2026, 7, 15, tzinfo = ZoneInfo(k)).tzname());
+}
 import zoneinfo;
 strefy = zoneinfo.available_timezones();
 print("Europe/Warsaw" in strefy, len(strefy) > 300);

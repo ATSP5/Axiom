@@ -67,6 +67,7 @@ struct Api {
     int (*get_autocommit)(sqlite3*);
     int (*busy_timeout)(sqlite3*, int);
     const char* (*libversion)();
+    int (*initialize)();
     int (*stmt_readonly)(sqlite3_stmt*);
 } g_api;
 
@@ -129,8 +130,11 @@ void loadApi(Interp& I) {
     get(g_api.get_autocommit, "sqlite3_get_autocommit");
     get(g_api.busy_timeout, "sqlite3_busy_timeout");
     get(g_api.libversion, "sqlite3_libversion");
+    get(g_api.initialize, "sqlite3_initialize");
     get(g_api.stmt_readonly, "sqlite3_stmt_readonly");
     if (!ok) I.raise("ImportError", "sqlite3: biblioteka " + g_api.from + " nie ma wymaganych funkcji (zbyt stara wersja SQLite)");
+    // biblioteka zbudowana z SQLITE_OMIT_AUTOINIT (np. z instalacji Pythona) sama się nie inicjalizuje i bez tego kończy program błędem pamięci
+    if (g_api.initialize() != SQ_OK) I.raise("ImportError", "sqlite3: nie można uruchomić biblioteki " + g_api.from);
     g_api.loaded = true;
 }
 

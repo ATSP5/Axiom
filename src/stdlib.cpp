@@ -2,6 +2,7 @@
 // base64, hashlib, uuid, statistics, csv, subprocess, itertools, functools.
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
 #include "interp.h"
+#include "tznames.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1018,12 +1019,12 @@ int64_t tzOffset(Interp& I, const Value& tz, int64_t micros, bool isUtc, std::st
         seconds s{floorDiv(micros, 1000000)};
         if (isUtc) {
             auto info = z->get_info(sys_seconds{s});
-            if (name) *name = info.abbrev;
+            if (name) *name = zoneAbbrev(I.str(F(tz, "key")), info.offset.count());
             return info.offset.count();
         }
         auto li = z->get_info(local_seconds{s});
         const sys_info& inf = fold && li.result != local_info::unique ? li.second : li.first;
-        if (name) *name = inf.abbrev;
+        if (name) *name = zoneAbbrev(I.str(F(tz, "key")), inf.offset.count());
         return inf.offset.count();
 #else
         const ZoneFile* z = zoneOf(I, I.str(F(tz, "key")));

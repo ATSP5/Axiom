@@ -21,5 +21,11 @@ TypeError: nie można odjąć daty ze strefą czasową i daty bez strefy
 KeyError: ZoneInfo: nieznana strefa czasowa 'Mars/Olympus' (np. 'Europe/Warsaw', 'UTC')
 TypeError: tzinfo musi być timezone, ZoneInfo albo none, nie 'str'
 ValueError: timezone(): przesunięcie musi być mniejsze niż 24 godziny
+America/New_York EST EDT
+Asia/Kolkata IST IST
+America/Sao_Paulo -03 -03
+Europe/Dublin GMT IST
+Australia/Lord_Howe +11 +1030
+UTC UTC UTC
 true true
 [exit 0]
