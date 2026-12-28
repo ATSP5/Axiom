@@ -9,6 +9,7 @@
 //   L008 powtórzony klucz w literale słownika
 //   L009 przypisanie zmiennej do samej siebie
 #include "interp.h"
+#include "check.h"
 #include "parser.h"
 #include "lexer.h"
 #include "tools.h"
@@ -252,6 +253,9 @@ std::vector<LintMsg> lintSource(const std::string& src, const std::string& file)
     for (auto& [n, name] : unusedImp) lt.warn(n, "L001", "import '" + nameOf(name) + "' nie jest używany");
     std::vector<LintMsg> out;
     for (auto& w : lt.out) out.push_back({w.line, w.col, w.code, tr(w.msg)});
+    clearCheckCache();
+    for (auto& i : checkProgram(prog, file))        // błędy (nie ostrzeżenia): kod spoza L...
+        out.push_back({i.line, i.col, i.kind == CheckKind::Gpu ? "gpu" : i.kind == CheckKind::Ownership ? "ownership" : "needs", tr(i.msg)});
     return out;
 }
 
@@ -281,7 +285,7 @@ int toolLint(const std::vector<std::string>& args) {
             Node* prog;
             try { prog = parseSource(src, f); }
             catch (SyntaxError& se) {
-                std::printf("%s:%d:%d: %s: %s\n", f.c_str(), se.line, se.col, tr("błąd składni").c_str(), tr(se.what()).c_str());
+                std::printf("%s\n", se.report().c_str());
                 return false;
             }
             Linter lt;

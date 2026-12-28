@@ -67,7 +67,7 @@
                 },
                 {
                     "name": "keyword.other.axiom",
-                    "match": "\b(import|from|global|nonlocal|const|lambda|async|extern|unsafe|pub|type|static|private|protected|public|readonly|prop|where|test)\b"
+                    "match": "\\b(import|from|global|nonlocal|const|lambda|async|extern|unsafe|pub|type|static|private|protected|public|readonly|prop|where|test|needs|mut|move)\\b"
                 },
                 {
                     "name": "keyword.operator.logical.axiom",
@@ -79,7 +79,7 @@
                 },
                 {
                     "name": "keyword.other.accessor.axiom",
-                    "match": "\b(get|set|value)\b(?=\\s*[{;=]|\\s*=>)"
+                    "match": "\\b(get|set|value)\\b(?=\\s*[{;=]|\\s*=>)"
                 }
             ]
         },

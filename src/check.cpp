@@ -1,0 +1,1232 @@
+// Axiom — kontrola przed uruchomieniem. Działa na drzewie składni każdego modułu, zanim wykona się jego pierwsza
+// instrukcja (axiom plik.ax, axiom test, axiom build, axiom check, serwer LSP). Każde znalezisko to błąd.
+//
+//   GPU        @cuda / @device nie mają jeszcze kompilatora: funkcja nigdy nie liczy się po cichu na CPU.
+//   zależności funkcja, która sięga do sieci, bazy, plików, procesów, środowiska albo bibliotek natywnych — wprost
+//              lub przez inną funkcję — deklaruje to klauzulą `needs`. Liczy się samo użycie nazwy funkcji (także jako
+//              wartości), dlatego funkcja przyjmująca funkcję w parametrze nie musi niczego deklarować.
+//   własność   jeden zapisujący albo wielu czytających: zwykły parametr tylko czyta obiekt wywołującego, `mut` go
+//              zmienia, `move` przejmuje. Zmienna oddana przez `move` (oraz pamięć po ffi.free i plik po close)
+//              jest niedostępna do ponownego przypisania. Kolekcji nie wolno zmieniać w pętli, która po niej idzie.
+//
+// Analiza jest lokalna dla funkcji i nie śledzi wartości o nieznanym typie: metody takich obiektów z klauzulą `needs`
+// sprawdza jeszcze interpreter (Interp::checkNeeds), a własności przez aliasy ukryte w polach i kolekcjach nie widać.
+#include "check.h"
+#include "interp.h"
+#include "lexer.h"
+#include "parser.h"
+#include "tools.h"
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+
+namespace ax {
+
+ModuleFinder g_findModule;
+
+// ======================================================================= nazwy zależności
+static const std::pair<const char*, uint8_t> kNeeds[] = {
+    {"net", NEED_NET}, {"db", NEED_DB}, {"fs", NEED_FS}, {"proc", NEED_PROC}, {"env", NEED_ENV}, {"ffi", NEED_FFI}};
+
+uint8_t needByName(const std::string& s) {
+    for (auto& n : kNeeds) if (s == n.first) return n.second;
+    return 0;
+}
+std::string needNames(uint8_t mask) {
+    std::string o;
+    for (auto& n : kNeeds) if (mask & n.second) o += (o.empty() ? "" : ", ") + std::string(n.first);
+    return o;
+}
+
+uint8_t nativeNeeds(const std::string& mod, const std::string& name) {
+    using Set = std::set<std::string>;
+    if (mod == "socket" || mod == "http" || mod == "urllib" || mod == "requests") {
+        static const Set pure = {"AF_INET", "SOCK_STREAM", "SOCK_DGRAM", "parse_qs", "quote", "unquote", "urlencode"};
+        return pure.count(name) ? 0 : NEED_NET;
+    }
+    if (mod == "sqlite3") return name == "connect" || name == "Connection" ? NEED_DB : 0;
+    if (mod == "os") {
+        static const Set fs = {"chdir", "exists", "getcwd", "listdir", "makedirs", "mkdir", "remove", "rename", "rmdir", "stat", "unlink", "walk"};
+        static const Set env = {"environ", "getenv", "putenv"};
+        return fs.count(name) ? NEED_FS : env.count(name) ? NEED_ENV : name == "system" ? NEED_PROC : 0;
+    }
+    if (mod == "os.path") {
+        static const Set fs = {"exists", "getmtime", "getsize", "isdir", "isfile", "islink", "realpath"};
+        return fs.count(name) ? NEED_FS : name == "expanduser" ? NEED_ENV : 0;
+    }
+    if (mod == "shutil") return NEED_FS;
+    if (mod == "glob") return name == "glob" ? NEED_FS : 0;
+    if (mod == "subprocess") return NEED_PROC;
+    if (mod == "ffi") return NEED_FFI;
+    if (mod == "gzip") return name == "open" ? NEED_FS : 0;
+    if (mod == "zipfile") return name == "ZipFile" || name == "is_zipfile" ? NEED_FS : 0;
+    if (mod == "wykres" || mod == "pyplot") return name == "savefig" || name == "show" ? NEED_FS : 0;
+    return 0;
+}
+
+static uint8_t builtinNeeds(const std::string& name) {
+    return name == "open" || name == "load_npy" || name == "save_npy" ? NEED_FS : 0;
+}
+
+namespace {
+
+// ======================================================================= tablice modułów
+struct Mod;
+struct Import { std::string module; int level = 0; int name = -1; bool cLib = false; };   // name >= 0: from module import name
+struct ClassRef { ClassDecl* c = nullptr; Mod* m = nullptr; explicit operator bool() const { return c != nullptr; } };
+
+struct Mod {
+    std::string file;
+    std::map<int, std::vector<FuncDecl*>> funcs;
+    std::map<int, ClassDecl*> classes;
+    std::map<int, Import> imports;
+    std::vector<Import> stars;
+    std::map<int, Node*> aliases;          // otworz = open; usun = os.remove
+    std::set<int> vars;                    // inne nazwy przypisywane na poziomie modułu
+    std::map<int, std::vector<Mod*>> memo; // wczytane moduły Axiom (nullptr = natywny / nieznany)
+};
+
+std::map<std::string, std::unique_ptr<Mod>>& modCache() { static std::map<std::string, std::unique_ptr<Mod>> c; return c; }
+
+void targetNames(Node* t, const std::function<void(Node*)>& f) {
+    if (!t) return;
+    if (t->k == NK::Name) f(t);
+    else if (t->k == NK::Tuple || t->k == NK::List) for (Node* x : t->list) targetNames(x, f);
+    else if (t->k == NK::Starred) targetNames(t->a, f);
+}
+void patternNames(Node* p, const std::function<void(int)>& f) {
+    if (!p) return;
+    if ((p->k == NK::PCapture || p->k == NK::PAs || p->k == NK::PStar) && p->name >= 0) f(p->name);
+    if (p->k == NK::PAs) patternNames(p->a, f);
+    for (Node* x : p->list) patternNames(x, f);
+    for (Node* x : p->list2) patternNames(x, f);
+}
+
+int importAlias(Node* n) {      // nazwa wprowadzana przez `import a.b [as x]`
+    if (n->name >= 0) return n->name;
+    return intern(n->s.substr(0, n->s.find('.')));
+}
+
+// deklaracje widoczne na poziomie modułu (także w if / try / with, bo tam nie powstaje osobna funkcja)
+void collectDecls(Node* s, Mod& m) {
+    if (!s) return;
+    switch (s->k) {
+        case NK::FuncDef: if (s->fn->extendType.empty()) m.funcs[s->fn->nameId].push_back(s->fn); return;
+        case NK::ClassDef: m.classes[s->cls->nameId] = s->cls; return;
+        case NK::Import: {
+            Import im;
+            im.module = s->s;
+            im.cLib = s->flag;
+            if (s->name < 0 && s->s.find('.') != std::string::npos && !s->flag) im.module = s->s.substr(0, s->s.find('.'));
+            m.imports[importAlias(s)] = im;
+            return;
+        }
+        case NK::ImportFrom:
+            if (s->flag) { m.stars.push_back({s->s, (int)s->ival, -1}); return; }
+            for (size_t i = 0; i + 1 < s->names.size(); i += 2) m.imports[s->names[i + 1]] = {s->s, (int)s->ival, s->names[i]};
+            return;
+        case NK::Assign:
+            for (Node* t : s->list) targetNames(t, [&](Node* n) { m.vars.insert(n->name); });
+            if (s->a && (s->a->k == NK::Name || s->a->k == NK::Attr))
+                for (Node* t : s->list) if (t->k == NK::Name) m.aliases[t->name] = s->a;
+            return;
+        case NK::Decl: m.vars.insert(s->name); return;
+        case NK::For: targetNames(s->a, [&](Node* n) { m.vars.insert(n->name); }); collectDecls(s->c, m); collectDecls(s->d, m); return;
+        case NK::Block: case NK::If: case NK::While: case NK::Try: case NK::Except: case NK::With: case NK::Match: case NK::Case:
+            for (Node* x : {s->a, s->b, s->c, s->d}) collectDecls(x, m);
+            for (Node* x : s->list) collectDecls(x, m);
+            for (Node* x : s->list2) collectDecls(x, m);
+            return;
+        case NK::WithItem: targetNames(s->b, [&](Node* n) { m.vars.insert(n->name); }); return;
+        default: return;
+    }
+}
+
+Mod* loadMod(const std::string& dotted, int level, const std::string& from) {
+    static std::set<std::string> loading;
+    if (!g_findModule) return nullptr;
+    std::string path, src;
+    if (!g_findModule(dotted, level, from, path, src)) return nullptr;
+    auto it = modCache().find(path);
+    if (it != modCache().end()) return it->second.get();
+    if (!loading.insert(path).second) return nullptr;
+    Mod* res = nullptr;
+    try {
+        Node* prog = loadProgram(src, path);
+        auto m = std::make_unique<Mod>();
+        m->file = path;
+        collectDecls(prog, *m);
+        res = m.get();
+        modCache()[path] = std::move(m);
+    } catch (SyntaxError&) {}              // zgłosi go dopiero import tego modułu
+    loading.erase(path);
+    return res;
+}
+
+bool isNativeModule(const std::string& name) {
+    static const std::set<std::string> s = {
+        "os", "os.path", "sys", "shutil", "glob", "subprocess", "socket", "http", "urllib", "requests", "sqlite3", "ffi", "time", "random",
+        "json", "csv", "pickle", "zipfile", "gzip", "wykres", "pyplot", "zadania", "tasks", "asyncio", "zlib", "serializacja", "reflect",
+        "tomllib", "toml", "xml", "struct", "fnmatch", "hashlib", "secrets", "uuid", "math", "re", "datetime", "itertools", "functools",
+        "statistics", "base64", "copy", "hmac", "zoneinfo"};
+    return s.count(name) != 0;
+}
+
+struct Sym {
+    enum K { None, Var, Funcs, Class, Native, Module, NativeFn } k = None;
+    const std::vector<FuncDecl*>* fns = nullptr;
+    ClassRef cls;
+    Mod* mod = nullptr;
+    std::string native;        // Native: nazwa modułu
+    uint8_t needs = 0;         // NativeFn
+};
+
+Sym lookupMod(Mod* m, int name, int depth = 0);
+Sym moduleAttr(const Sym& m, int name);
+
+Sym fromImport(Mod* m, const Import& im, int depth) {
+    Sym s;
+    if (depth > 8) return s;
+    if (im.cLib) { s.k = Sym::Native; s.native = "ffi"; return s; }
+    if (im.level == 0 && isNativeModule(im.module)) {
+        if (im.name < 0) { s.k = Sym::Native; s.native = im.module; return s; }
+        if (isNativeModule(im.module + "." + nameOf(im.name))) { s.k = Sym::Native; s.native = im.module + "." + nameOf(im.name); return s; }
+        s.k = Sym::NativeFn;
+        s.needs = nativeNeeds(im.module, nameOf(im.name));
+        return s;
+    }
+    Mod* t = loadMod(im.module, im.level, m->file);
+    if (im.name < 0) { if (t) { s.k = Sym::Module; s.mod = t; } else s.k = Sym::Var; return s; }
+    if (t) {
+        Sym r = lookupMod(t, im.name, depth + 1);
+        if (r.k != Sym::None) return r;
+    }
+    Mod* sub = loadMod(im.module.empty() ? nameOf(im.name) : im.module + "." + nameOf(im.name), im.level, m->file);
+    if (sub) { s.k = Sym::Module; s.mod = sub; return s; }
+    s.k = Sym::Var;
+    return s;
+}
+
+Sym lookupMod(Mod* m, int name, int depth) {
+    Sym s;
+    auto f = m->funcs.find(name);
+    if (f != m->funcs.end()) { s.k = Sym::Funcs; s.fns = &f->second; return s; }
+    auto c = m->classes.find(name);
+    if (c != m->classes.end()) { s.k = Sym::Class; s.cls = {c->second, m}; return s; }
+    auto i = m->imports.find(name);
+    if (i != m->imports.end()) return fromImport(m, i->second, depth);
+    if (m->vars.count(name)) {
+        auto al = m->aliases.find(name);
+        if (al != m->aliases.end() && depth < 8) {
+            Node* v = al->second;
+            Sym r;
+            if (v->k == NK::Name && v->name != name) {
+                r = lookupMod(m, v->name, depth + 1);
+                if (r.k == Sym::None && (r.needs = builtinNeeds(nameOf(v->name)))) r.k = Sym::NativeFn;
+            } else if (v->k == NK::Attr && v->a->k == NK::Name) {
+                Sym b = lookupMod(m, v->a->name, depth + 1);
+                if (b.k == Sym::Module || b.k == Sym::Native) r = moduleAttr(b, v->name);
+            }
+            if (r.k == Sym::Funcs || r.k == Sym::Class || (r.k == Sym::NativeFn && r.needs)) return r;
+        }
+        s.k = Sym::Var;
+        return s;
+    }
+    for (auto& st : m->stars) {
+        Import im = st;
+        im.name = name;
+        if (im.level == 0 && isNativeModule(im.module)) {
+            s.needs = nativeNeeds(im.module, nameOf(name));
+            if (s.needs) { s.k = Sym::NativeFn; return s; }
+            continue;
+        }
+        if (depth > 8) continue;
+        if (Mod* t = loadMod(im.module, im.level, m->file)) {
+            Sym r = lookupMod(t, name, depth + 1);
+            if (r.k != Sym::None) return r;
+        }
+    }
+    return s;
+}
+
+Sym moduleAttr(const Sym& m, int name) {
+    Sym s;
+    if (m.k == Sym::Module) return lookupMod(m.mod, name);
+    std::string n = nameOf(name);
+    if (isNativeModule(m.native + "." + n)) { s.k = Sym::Native; s.native = m.native + "." + n; return s; }
+    s.k = Sym::NativeFn;
+    s.needs = nativeNeeds(m.native, n);
+    return s;
+}
+
+// ======================================================================= klasy
+std::vector<ClassRef> linear(ClassRef c) {
+    std::vector<ClassRef> out;
+    std::set<ClassDecl*> seen;
+    std::function<void(ClassRef)> go = [&](ClassRef r) {
+        if (!r || !seen.insert(r.c).second) return;
+        out.push_back(r);
+        for (Node* b : r.c->bases) {
+            Node* e = b && b->k == NK::ArgPos ? b->a : b;
+            if (e && e->k == NK::GenericInst) e = e->a;
+            Sym s;
+            if (e && e->k == NK::Name) s = lookupMod(r.m, e->name);
+            else if (e && e->k == NK::Attr && e->a->k == NK::Name) { Sym m = lookupMod(r.m, e->a->name); if (m.k == Sym::Module) s = lookupMod(m.mod, e->name); }
+            if (s.k == Sym::Class) go(s.cls);
+        }
+    };
+    go(c);
+    return out;
+}
+
+std::vector<FuncDecl*> methodsOf(ClassRef c, int name) {
+    for (auto& r : linear(c)) {
+        std::vector<FuncDecl*> v;
+        if (r.c->body) for (Node* s : r.c->body->list) if (s && s->k == NK::FuncDef && s->fn->nameId == name) v.push_back(s->fn);
+        if (!v.empty()) return v;
+    }
+    return {};
+}
+Node* propertyOf(ClassRef c, int name) {
+    for (auto& r : linear(c))
+        if (r.c->body) for (Node* s : r.c->body->list) if (s && s->k == NK::PropDef && s->name == name) return s;
+    return nullptr;
+}
+bool fieldOf(ClassRef c, int name) {
+    for (auto& r : linear(c))
+        if (r.c->body) for (Node* s : r.c->body->list) if (s && (s->k == NK::Decl || s->k == NK::PropDef) && s->name == name) return true;
+    return false;
+}
+
+int thisName() { static const int n = intern("this"); return n; }
+
+// a.b[i].c -> a (nullptr: nie zaczyna się od zmiennej)
+Node* rootOf(Node* e) {
+    while (e && (e->k == NK::Attr || e->k == NK::Index)) e = e->a;
+    return e && e->k == NK::Name ? e : nullptr;
+}
+// "xs", "this.pozycje"; "" gdy to nie jest sama zmienna z polami
+std::string pathOf(Node* e) {
+    if (!e) return "";
+    if (e->k == NK::Name) return nameOf(e->name);
+    if (e->k == NK::Attr) { std::string p = pathOf(e->a); return p.empty() ? "" : p + "." + nameOf(e->name); }
+    return "";
+}
+// obszar, do którego sięga wyrażenie (indeks = cała kolekcja)
+std::string regionOf(Node* e) {
+    while (e && e->k == NK::Index) e = e->a;
+    if (e && e->k == NK::Attr) { std::string p = regionOf(e->a); return p.empty() ? "" : p + "." + nameOf(e->name); }
+    return e && e->k == NK::Name ? nameOf(e->name) : "";
+}
+bool overlap(const std::string& a, const std::string& b) {
+    const std::string &s = a.size() <= b.size() ? a : b, &l = a.size() <= b.size() ? b : a;
+    return !s.empty() && l.compare(0, s.size(), s) == 0 && (l.size() == s.size() || l[s.size()] == '.');
+}
+
+bool isMutator(const std::string& n) {      // metody list, słowników i zbiorów, które zmieniają obiekt
+    static const std::set<std::string> s = {"append", "extend", "insert", "pop", "popitem", "remove", "clear", "sort", "reverse", "add",
+                                            "discard", "update", "setdefault"};
+    return s.count(n) != 0;
+}
+bool valueType(TypeNode* t) {               // wartości niezmienne: przekazanie na własność niczego nie zabiera
+    static const std::set<std::string> s = {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f16", "f32", "f64",
+                                            "float", "bool", "str", "string", "bytes", "complex", "none"};
+    return t && t->alts.empty() && s.count(t->name) != 0;
+}
+bool containerType(TypeNode* t) {
+    static const std::set<std::string> s = {"list", "List", "dict", "Dict", "set", "Set"};
+    return t && s.count(t->name) != 0;
+}
+
+void assignedIn(Node* n, std::map<int, int>& count, std::map<int, std::vector<FuncDecl*>>& fns, std::map<int, Import>& imps);
+void namesIn(Node* n, std::map<int, Node*>& out, bool fromModule = false);
+// nazwy użyte w funkcji, które nie są jej własne: bez parametrów, a patrząc z modułu także bez zmiennych lokalnych
+// (w funkcji zagnieżdżonej przypisanie zmienia zmienną funkcji zewnętrznej, więc tam zostają)
+void freeNames(FuncDecl* f, std::map<int, Node*>& out, bool fromModule) {
+    std::map<int, Node*> in;
+    namesIn(f->body, in, fromModule);
+    for (auto& p : f->params) in.erase(p.name);
+    if (fromModule) {
+        std::map<int, int> own;
+        std::map<int, std::vector<FuncDecl*>> fns;
+        std::map<int, Import> imps;
+        assignedIn(f->body, own, fns, imps);
+        for (auto& o : own) if (!f->globals.count(o.first) && !f->nonlocals.count(o.first)) in.erase(o.first);
+    }
+    out.insert(in.begin(), in.end());
+    for (auto& p : f->params) namesIn(p.deflt, out, fromModule);
+}
+// wszystkie nazwy użyte w kodzie razem z funkcjami zagnieżdżonymi (do wykrywania zmiennych przechwyconych)
+void namesIn(Node* n, std::map<int, Node*>& out, bool fromModule) {
+    if (!n) return;
+    if (n->k == NK::Name) out.emplace(n->name, n);
+    for (Node* x : {n->a, n->b, n->c, n->d}) namesIn(x, out, fromModule);
+    for (Node* x : n->list) namesIn(x, out, fromModule);
+    for (Node* x : n->list2) namesIn(x, out, fromModule);
+    if (n->fn) freeNames(n->fn, out, fromModule);
+    if (n->cls) namesIn(n->cls->body, out, fromModule);
+}
+// nazwy przypisywane wprost w ciele funkcji (bez funkcji zagnieżdżonych)
+void assignedIn(Node* n, std::map<int, int>& count, std::map<int, std::vector<FuncDecl*>>& fns, std::map<int, Import>& imps) {
+    if (!n) return;
+    auto add = [&](int nm) { count[nm]++; };
+    switch (n->k) {
+        case NK::FuncDef: fns[n->fn->nameId].push_back(n->fn); return;
+        case NK::ClassDef: add(n->cls->nameId); return;
+        case NK::Lambda: return;
+        case NK::Assign: for (Node* t : n->list) targetNames(t, [&](Node* x) { add(x->name); }); break;
+        case NK::Decl: add(n->name); break;
+        case NK::AugAssign: targetNames(n->a, [&](Node* x) { add(x->name); }); break;
+        case NK::For: case NK::CompFor: targetNames(n->a, [&](Node* x) { add(x->name); }); break;
+        case NK::WithItem: targetNames(n->b, [&](Node* x) { add(x->name); }); break;
+        case NK::Walrus: case NK::Except: case NK::QFrom: case NK::QLet: case NK::QJoin: if (n->name >= 0) add(n->name); break;
+        case NK::Case: patternNames(n->a, add); break;
+        case NK::Import: { Mod tmp; collectDecls(n, tmp); for (auto& p : tmp.imports) imps[p.first] = p.second; return; }
+        case NK::ImportFrom: { Mod tmp; collectDecls(n, tmp); for (auto& p : tmp.imports) imps[p.first] = p.second; return; }
+        default: break;
+    }
+    if (n->name2 >= 0 && (n->k == NK::QSelect || n->k == NK::QGroup || n->k == NK::QJoin)) add(n->name2);
+    for (Node* x : {n->a, n->b, n->c, n->d}) assignedIn(x, count, fns, imps);
+    for (Node* x : n->list) assignedIn(x, count, fns, imps);
+    for (Node* x : n->list2) assignedIn(x, count, fns, imps);
+}
+
+// ======================================================================= czy metoda zmienia `this`
+struct Mutation {
+    std::map<FuncDecl*, int> memo;        // 1 = zmienia, 0 = nie (także w trakcie liczenia: rekurencja)
+    bool method(ClassRef c, int name) {
+        for (FuncDecl* f : methodsOf(c, name)) if (decl(c, f)) return true;
+        return false;
+    }
+    bool decl(ClassRef c, FuncDecl* f) {
+        if (!f->isMethod) return false;
+        auto it = memo.find(f);
+        if (it != memo.end()) return it->second != 0;
+        memo[f] = 0;
+        std::map<int, int> cnt;
+        std::map<int, std::vector<FuncDecl*>> fns;
+        std::map<int, Import> imps;
+        assignedIn(f->body, cnt, fns, imps);
+        std::set<int> locals;
+        for (auto& p : f->params) if (p.name != thisName()) locals.insert(p.name);
+        for (auto& p : cnt) if (!fieldOf(c, p.first)) locals.insert(p.first);
+        bool r = walk(c, f->body, locals);
+        memo[f] = r;
+        return r;
+    }
+    bool own(ClassRef c, Node* root, const std::set<int>& locals) {     // this... albo pole klasy bez this
+        return root && (root->name == thisName() || (!locals.count(root->name) && fieldOf(c, root->name)));
+    }
+    bool writes(ClassRef c, Node* t, const std::set<int>& locals) {
+        if (!t) return false;
+        if (t->k == NK::Tuple || t->k == NK::List) { for (Node* x : t->list) if (writes(c, x, locals)) return true; return false; }
+        if (t->k == NK::Name) return !locals.count(t->name) && fieldOf(c, t->name);
+        return (t->k == NK::Attr || t->k == NK::Index) && own(c, rootOf(t), locals);
+    }
+    bool walk(ClassRef c, Node* n, const std::set<int>& locals) {
+        if (!n) return false;
+        if (n->k == NK::Assign) for (Node* t : n->list) if (writes(c, t, locals)) return true;
+        if (n->k == NK::AugAssign && writes(c, n->a, locals)) return true;
+        if (n->k == NK::Call && n->a && n->a->k == NK::Attr) {
+            Node* recv = n->a->a;
+            if (recv->k == NK::Name && recv->name == thisName()) { if (method(c, n->a->name)) return true; }
+            else if (own(c, rootOf(recv), locals) && isMutator(nameOf(n->a->name))) return true;
+        }
+        for (Node* x : {n->a, n->b, n->c, n->d}) if (walk(c, x, locals)) return true;
+        for (Node* x : n->list) if (walk(c, x, locals)) return true;
+        for (Node* x : n->list2) if (walk(c, x, locals)) return true;
+        return n->fn && walk(c, n->fn->body, locals);
+    }
+};
+
+// ======================================================================= analiza funkcji
+enum class Gone : uint8_t { Moved, Freed, Closed };
+struct GoneAt { Gone why; int line; };
+struct State {
+    std::map<int, GoneAt> gone;        // oddane / zwolnione (na którejś ścieżce), zamknięte (na każdej)
+    std::set<int> owned;               // parametry, pod które podstawiono własną wartość
+    std::map<int, Gone> res;           // zasoby: Freed = pamięć z ffi.alloc, Closed = plik / gniazdo / baza
+    bool dead = false;
+};
+
+void merge(State& a, const State& b) {
+    if (b.dead) return;
+    if (a.dead) { a = b; return; }
+    for (auto it = a.gone.begin(); it != a.gone.end();)
+        if (it->second.why == Gone::Closed && !b.gone.count(it->first)) it = a.gone.erase(it); else ++it;
+    for (auto& g : b.gone) if (g.second.why != Gone::Closed) a.gone.emplace(g);
+    for (auto it = a.owned.begin(); it != a.owned.end();) if (!b.owned.count(*it)) it = a.owned.erase(it); else ++it;
+    for (auto& r : b.res) a.res.emplace(r);
+}
+
+struct Checker {
+    Mod* mod;
+    const CheckOptions& opt;
+    std::vector<CheckIssue> out;
+    std::set<std::string> seen;
+    Mutation mutation;
+    std::set<int> methodNames;             // metody klas tego modułu: odróżniają własne `add` od metody zbioru
+
+    void issue(CheckKind k, Node* at, const std::string& msg, FuncDecl* fn = nullptr, uint8_t needs = 0, Param* p = nullptr) {
+        if (!seen.insert(std::to_string((int)k) + ":" + std::to_string(at->line) + ":" + std::to_string(at->col) + ":" + msg).second) return;
+        out.push_back({k, at->line, at->col, msg, fn, needs, p});
+    }
+};
+
+struct Scope {
+    Checker& ck;
+    Scope* up;
+    FuncDecl* fn;                          // nullptr: poziom modułu (albo ciało klasy)
+    bool lambda;
+    ClassRef cls;                          // klasa, w której jest metoda
+    std::map<int, int> assigned;
+    std::map<int, std::vector<FuncDecl*>> nested;
+    std::map<int, Import> imports;
+    std::map<int, Node*> captured;         // nazwy użyte w funkcjach zagnieżdżonych
+    std::map<int, Node*> aliases;          // y = x (jedyne przypisanie y)
+    std::map<int, TypeNode*> declared;
+    std::map<int, Node*> created;          // x = Klasa(...) (jedyne przypisanie x)
+    std::map<int, Node*> allocs;           // x = ffi.alloc(...)
+    std::set<int> released;                // zwolnione, zwrócone, zapisane gdzieś dalej
+    struct Loop { std::string path; Node* at; };
+    std::vector<Loop> loops;
+    int exitDepth = 1 << 30;               // od której pętli wychodzi się zaraz po bieżącej instrukcji
+    std::vector<State*> tryStates;
+
+    Scope(Checker& c, Scope* u, FuncDecl* f, bool lam, ClassRef cr) : ck(c), up(u), fn(f), lambda(lam), cls(cr) {}
+
+    // ---- nazwy
+    Param* param(int name) const {
+        if (fn) for (auto& p : fn->params) if (p.name == name) return &p;
+        return nullptr;
+    }
+    bool local(int name) const {
+        if (fn && (fn->globals.count(name) || fn->nonlocals.count(name))) return false;
+        if (param(name)) return true;
+        if (!assigned.count(name)) return false;
+        for (Scope* s = up; s; s = s->up) if (s->fn && (s->param(name) || s->assigned.count(name))) return false;   // przypisanie zmienia zmienną z zewnątrz
+        return !(cls && fieldOf(cls, name));
+    }
+    Scope* owner(int name) { for (Scope* s = this; s; s = s->up) if (s->local(name)) return s; return nullptr; }
+    Sym resolve(int name) {
+        Sym s;
+        for (Scope* x = this; x; x = x->up) {
+            if (!x->fn) break;
+            if (x->local(name)) { s.k = Sym::Var; return s; }
+            auto f = x->nested.find(name);
+            if (f != x->nested.end()) { s.k = Sym::Funcs; s.fns = &f->second; return s; }
+            auto i = x->imports.find(name);
+            if (i != x->imports.end()) return fromImport(ck.mod, i->second, 0);
+        }
+        if (cls && fieldOf(cls, name)) { s.k = Sym::Var; return s; }
+        s = lookupMod(ck.mod, name);
+        if (s.k != Sym::None) return s;
+        if (ck.opt.outer) if (const FuncDecl* d = ck.opt.outer(name)) {
+            static std::map<const FuncDecl*, std::vector<FuncDecl*>> keep;
+            auto& v = keep[d];
+            if (v.empty()) v.push_back(const_cast<FuncDecl*>(d));
+            s.k = Sym::Funcs; s.fns = &v;
+            return s;
+        }
+        s.needs = builtinNeeds(nameOf(name));
+        if (s.needs) s.k = Sym::NativeFn;
+        return s;
+    }
+    Sym symOf(Node* e) {        // nazwa albo moduł.nazwa
+        if (!e) return {};
+        if (e->k == NK::GenericInst) return symOf(e->a);
+        if (e->k == NK::Name) return resolve(e->name);
+        if (e->k == NK::Attr) {
+            Sym s = symOf(e->a);
+            if (s.k == Sym::Module || s.k == Sym::Native) return moduleAttr(s, e->name);
+        }
+        return {};
+    }
+    ClassRef classOfType(TypeNode* t) {
+        if (!t || !t->alts.empty() || t->name.empty()) return {};
+        size_t d = t->name.find('.');
+        Sym s = lookupMod(ck.mod, intern(t->name.substr(0, d)));
+        if (d != std::string::npos && s.k == Sym::Module) s = lookupMod(s.mod, intern(t->name.substr(d + 1)));
+        return s.k == Sym::Class ? s.cls : ClassRef{};
+    }
+    TypeNode* typeOf(int name) {
+        Scope* o = owner(name);
+        if (!o) return nullptr;
+        if (Param* p = o->param(name)) return p->type;
+        auto it = o->declared.find(name);
+        return it == o->declared.end() ? nullptr : it->second;
+    }
+    ClassRef classOf(Node* e) {
+        if (!e) return {};
+        if (e->k == NK::Call) { Sym s = symOf(e->a); return s.k == Sym::Class ? s.cls : ClassRef{}; }
+        if (e->k == NK::Move) e = e->a;
+        if (e->k != NK::Name) return {};
+        if (e->name == thisName()) return cls;
+        if (ClassRef c = classOfType(typeOf(e->name))) return c;
+        Scope* o = owner(e->name);
+        if (!o) { for (o = this; o->up; o = o->up) {} }       // zmienna modułu
+        auto it = o->created.find(e->name);
+        return it == o->created.end() ? ClassRef{} : o->classOf(it->second);
+    }
+
+    // ---- zależności
+    FuncDecl* declaring() { for (Scope* s = this; s; s = s->up) if (s->fn && !s->lambda) return s->fn; return nullptr; }
+    void need(Node* at, uint8_t mask, const std::string& what) {
+        if (!mask) return;
+        FuncDecl* d = declaring();
+        uint8_t have = d ? d->needs : ck.opt.topNeeds, miss = mask & ~have;
+        if (!miss) return;
+        std::string who = !d ? std::string("kod w exec()") : d->isCtor ? "konstruktor '" + (cls ? cls.c->name : std::string("con")) + "'" : "funkcja '" + d->name + "'";
+        ck.issue(CheckKind::Needs, at, who + " używa '" + what + "', więc musi to deklarować — dopisz: needs " + needNames(miss), d, miss);
+    }
+    static uint8_t needsOf(const std::vector<FuncDecl*>& v) {
+        uint8_t m = 0;
+        for (FuncDecl* f : v) { m |= f->needs == NEED_ALL ? 0 : f->needs; if (f->isExtern) m |= NEED_FFI; }
+        return m;
+    }
+    static std::string show(Node* e) {
+        if (e->k == NK::Name) return nameOf(e->name);
+        if (e->k == NK::Attr) { std::string p = show(e->a); return (p.empty() ? "" : p + ".") + nameOf(e->name); }
+        if (e->k == NK::GenericInst) return show(e->a);
+        return "";
+    }
+    void mention(Node* e, const Sym& s) {      // samo użycie nazwy funkcji lub klasy
+        if (s.k == Sym::Funcs) need(e, needsOf(*s.fns), show(e));
+        else if (s.k == Sym::NativeFn) need(e, s.needs, show(e));
+        else if (s.k == Sym::Class) need(e, needsOf(methodsOf(s.cls, intern("__init__"))), show(e));
+    }
+
+    // ---- własność
+    void useVar(Node* e, State& st) {
+        auto g = st.gone.find(e->name);
+        if (g == st.gone.end() || st.dead) return;
+        std::string n = "'" + nameOf(e->name) + "'", ln = std::to_string(g->second.line);
+        if (g->second.why == Gone::Moved)
+            ck.issue(CheckKind::Ownership, e, "zmienna " + n + " została oddana (move) w linii " + ln + " — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(" + nameOf(e->name) + ")");
+        else if (g->second.why == Gone::Freed)
+            ck.issue(CheckKind::Ownership, e, "pamięć " + n + " została zwolniona (ffi.free) w linii " + ln);
+        else
+            ck.issue(CheckKind::Ownership, e, "zasób " + n + " został zamknięty (close) w linii " + ln);
+    }
+    void moveVar(Node* e, State& st, Node* at) {
+        if (e->k != NK::Name || st.dead) return;
+        const std::string n = "'" + nameOf(e->name) + "'";
+        const bool mine = fn ? local(e->name) : ck.mod->vars.count(e->name) != 0 || assigned.count(e->name) != 0;
+        if (!mine || e->name == thisName()) {
+            ck.issue(CheckKind::Ownership, at, "nie można oddać " + n + ": to nie jest zmienna lokalna tej funkcji");
+            return;
+        }
+        Param* p = param(e->name);
+        if (valueType(p ? p->type : typeOf(e->name))) return;      // liczby i teksty są kopiowane
+        if (p && !lambda && p->mode != ParamMode::Move && !st.owned.count(e->name)) {
+            ck.issue(CheckKind::Ownership, at, "nie można oddać parametru " + n + ", bo funkcja go tylko pożycza — zadeklaruj: move " + nameOf(e->name));
+            return;
+        }
+        if (captured.count(e->name)) {
+            ck.issue(CheckKind::Ownership, at, "nie można oddać zmiennej " + n + ": używa jej funkcja zagnieżdżona (linia " + std::to_string(captured[e->name]->line) + ")");
+            return;
+        }
+        released.insert(e->name);
+        st.gone[e->name] = {Gone::Moved, at->line};
+        for (State* t : tryStates) t->gone[e->name] = {Gone::Moved, at->line};
+    }
+    void assign(int name, State& st) { st.gone.erase(name); st.owned.insert(name); st.res.erase(name); }
+
+    // zapis do obiektu osiągalnego przez `path` (pole, element, metoda zmieniająca, argument mut)
+    void write(Node* path, Node* at, const std::string& how, State& st) {
+        Node* r = rootOf(path);
+        if (!r || r->name == thisName()) return;
+        int name = r->name;
+        Scope* o = owner(name);
+        for (int i = 0; o && i < 8; i++) {      // y = x: zapis przez y zmienia x
+            auto a = o->aliases.find(name);
+            if (a == o->aliases.end()) break;
+            name = a->second->name;
+            o = o->owner(name);
+        }
+        if (!o || o->lambda) return;
+        Param* p = o->param(name);
+        if (!p || p->mode != ParamMode::Read || p->kind != ParamKind::Normal || valueType(p->type)) return;
+        if (o == this && st.owned.count(name)) return;
+        ck.issue(CheckKind::Ownership, at, how + " zmienia parametr '" + nameOf(name) + "', który funkcja '" + o->fn->name +
+                 "' tylko pożycza do odczytu — zadeklaruj: mut " + nameOf(name), nullptr, 0, p);
+    }
+    void structural(Node* recv, Node* at, State&) {     // zmiana kolekcji, po której idzie pętla
+        std::string p = pathOf(recv);
+        if (p.empty()) return;
+        for (size_t i = 0; i < loops.size(); i++)
+            if (loops[i].path == p && (int)i + 1 < exitDepth)
+                ck.issue(CheckKind::Ownership, at, "zmiana '" + p + "' w pętli, która po nim przechodzi (linia " + std::to_string(loops[i].at->line) +
+                         ") — przejdź po kopii: list(" + p + ")");
+    }
+    // czy metoda `m` na obiekcie `recv` go zmienia
+    bool mutates(Node* recv, int m) {
+        if (ClassRef c = classOf(recv)) if (!methodsOf(c, m).empty()) return ck.mutation.method(c, m);
+        if (!isMutator(nameOf(m))) return false;
+        if (recv->k == NK::Name && containerType(typeOf(recv->name))) return true;
+        return !ck.methodNames.count(m);
+    }
+    void target(Node* t, State& st) {
+        if (!t) return;
+        switch (t->k) {
+            case NK::Name: assign(t->name, st); return;
+            case NK::Tuple: case NK::List: for (Node* x : t->list) target(x, st); return;
+            case NK::Starred: target(t->a, st); return;
+            case NK::Attr: case NK::Index:
+                if (t->k == NK::Attr) if (ClassRef k = classOf(t->a)) if (Node* p = propertyOf(k, t->name)) if (p->b && p->b->fn) need(t, needsOf({p->b->fn}), show(t));
+                write(t->a, t, t->k == NK::Attr ? "przypisanie do pola" : "przypisanie do elementu", st);
+                borrow(t->a, st);
+                for (Node* x : t->list) ex(x, st);
+                return;
+            default: ex(t, st);
+        }
+    }
+
+    // argumenty wywołania funkcji Axiom: tryby parametrów i aliasy
+    void bindArgs(Node* call, const std::vector<FuncDecl*>& fns, bool method, State& st, std::set<Node*>& moved) {
+        FuncDecl* f = nullptr;
+        int hits = 0;
+        for (FuncDecl* x : fns) {
+            size_t off = method && x->isMethod ? 1 : 0;
+            if (fns.size() == 1 || x->params.size() == call->list.size() + off) { f = x; hits++; }
+        }
+        if (hits != 1) return;
+        std::vector<std::pair<Param*, Node*>> bound;
+        size_t i = f->isMethod ? 1 : 0;
+        for (Node* a : call->list) {
+            if (a->k == NK::ArgStar || a->k == NK::ArgDStar) break;
+            if (a->k == NK::ArgKw) { for (auto& p : f->params) if (p.name == a->name) bound.push_back({&p, a->a}); continue; }
+            if (i < f->params.size() && f->params[i].kind == ParamKind::Normal) bound.push_back({&f->params[i++], a->a});
+        }
+        for (auto& [p, a] : bound) {
+            if (p->mode == ParamMode::Mut) {
+                write(a, a, "przekazanie do 'mut " + nameOf(p->name) + "' w '" + f->name + "'", st);
+                std::string r = regionOf(a);
+                for (auto& [q, b] : bound)
+                    if (q != p && !valueType(q->type) && overlap(r, regionOf(b)))
+                        ck.issue(CheckKind::Ownership, b, "'" + regionOf(b) + "' jest jednocześnie zmieniane (mut " + nameOf(p->name) + ") i przekazane jako '" +
+                                 nameOf(q->name) + "' w wywołaniu '" + f->name + "'");
+            } else if (p->mode == ParamMode::Move && a->k == NK::Name && !valueType(p->type)) moved.insert(a);
+        }
+    }
+
+    void call(Node* e, State& st) {
+        Node* c = e->a;
+        std::set<Node*> moved;
+        bool nativeFree = false;
+        if (c->k == NK::Attr) {
+            Sym base = symOf(c->a);
+            if (base.k == Sym::Module || base.k == Sym::Native) {
+                Sym s = moduleAttr(base, c->name);
+                mention(c, s);
+                if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
+                if (s.k == Sym::Class) bindArgs(e, methodsOf(s.cls, intern("__init__")), true, st, moved);
+                nativeFree = base.native == "ffi" && nameOf(c->name) == "free";
+            } else {
+                std::string m = nameOf(c->name);
+                if (c->a->k == NK::Name && m == "close" && st.res.count(c->a->name) && st.res[c->a->name] == Gone::Closed) {
+                    for (Node* a : e->list) ex(a->a, st);
+                    if (!st.gone.count(c->a->name) && !captured.count(c->a->name)) st.gone[c->a->name] = {Gone::Closed, e->line};
+                    return;
+                }
+                borrow(c->a, st);
+                if (ClassRef k = base.k == Sym::Class ? base.cls : classOf(c->a)) {
+                    auto ms = methodsOf(k, c->name);
+                    need(c, needsOf(ms), show(c).empty() ? m : show(c));
+                    if (!ms.empty()) bindArgs(e, ms, true, st, moved);
+                }
+                if (base.k != Sym::Class && mutates(c->a, c->name)) {
+                    write(c->a, c, "metoda '" + m + "'", st);
+                    if (isMutator(m)) structural(c->a, c, st);
+                }
+            }
+        } else if (c->k == NK::Name || c->k == NK::GenericInst) {
+            Sym s = symOf(c);
+            Node* nm = c->k == NK::Name ? c : c->a;
+            if (nm->k == NK::Name && s.k != Sym::Var) {
+                mention(c, s);
+                static const int del1 = intern("__delitem__"), del2 = intern("__delslice__"), del3 = intern("delattr");
+                if ((nm->name == del1 || nm->name == del2 || nm->name == del3) && !e->list.empty()) {
+                    write(e->list[0]->a, e, "'del'", st);
+                    if (nm->name != del3) structural(e->list[0]->a, e, st);
+                }
+            } else ex(c, st);
+            if (s.k == Sym::Funcs) bindArgs(e, *s.fns, false, st, moved);
+            if (s.k == Sym::Class) bindArgs(e, methodsOf(s.cls, intern("__init__")), true, st, moved);
+        } else ex(c, st);
+        for (Node* a : e->list) borrow(a->a, st);
+        for (Node* a : moved) moveVar(a, st, a);
+        if (nativeFree && e->list.size() == 1 && e->list[0]->a->k == NK::Name) {
+            int n = e->list[0]->a->name;
+            released.insert(n);
+            if (!captured.count(n) && (fn ? local(n) : true)) { st.gone[n] = {Gone::Freed, e->line}; for (State* t : tryStates) t->gone[n] = {Gone::Freed, e->line}; }
+        }
+    }
+
+    // odczyt, który nie zatrzymuje wartości (argument, odbiorca metody, operand)
+    void borrow(Node* e, State& st) {
+        if (e && e->k == NK::Name) { useVar(e, st); mention(e, resolve(e->name)); }
+        else ex(e, st);
+    }
+
+    void nestedFn(Node* e, FuncDecl* f, bool lam, ClassRef c, State& st) {
+        std::map<int, Node*> names;
+        namesIn(f->body, names);
+        for (auto& [n, at] : names) if (!st.dead && st.gone.count(n) && st.gone[n].why != Gone::Closed && !std::any_of(f->params.begin(), f->params.end(), [&, id = n](const Param& p) { return p.name == id; })) useVar(at, st);
+        for (auto& p : f->params) ex(p.deflt, st);
+        Scope s(ck, this, f, lam, c);
+        s.run(f->body, f->exprBody);
+        (void)e;
+    }
+    void branch(State& st, const std::vector<std::function<void(State&)>>& alts) {
+        State base = st, res;
+        res.dead = true;
+        for (auto& f : alts) { State s = base; f(s); merge(res, s); }
+        st = res;
+    }
+
+    void ex(Node* e, State& st) {
+        if (!e) return;
+        switch (e->k) {
+            case NK::Name: useVar(e, st); released.insert(e->name); mention(e, resolve(e->name)); return;
+            case NK::Attr: {
+                Sym base = symOf(e->a);
+                if (base.k == Sym::Module || base.k == Sym::Native) { mention(e, moduleAttr(base, e->name)); return; }
+                static const std::set<std::string> afterClose = {"closed", "name", "mode", "path"};
+                if (e->a->k == NK::Name && st.gone.count(e->a->name) && st.gone[e->a->name].why == Gone::Closed && afterClose.count(nameOf(e->name))) return;
+                borrow(e->a, st);
+                if (ClassRef k = classOf(e->a)) {
+                    need(e, needsOf(methodsOf(k, e->name)), show(e));
+                    if (Node* p = propertyOf(k, e->name)) if (p->a && p->a->fn) need(e, needsOf({p->a->fn}), show(e));
+                }
+                return;
+            }
+            case NK::Index: borrow(e->a, st); for (Node* x : e->list) borrow(x, st); return;
+            case NK::Binary: borrow(e->a, st); borrow(e->b, st); return;
+            case NK::Compare: for (Node* x : e->list) borrow(x, st); return;
+            case NK::Unary: case NK::Not: case NK::FmtPart: borrow(e->a, st); return;
+            case NK::Call: call(e, st); return;
+            case NK::Move: useVar(e->a, st); moveVar(e->a, st, e); return;
+            case NK::Lambda: nestedFn(e, e->fn, true, cls, st); return;
+            case NK::And: case NK::Or: case NK::Coalesce: {
+                std::vector<Node*> parts;
+                for (Node* x : {e->a, e->b}) if (x) parts.push_back(x);
+                for (Node* x : e->list) parts.push_back(x);
+                for (size_t i = 0; i < parts.size(); i++) {
+                    if (i == 0) borrow(parts[i], st);
+                    else branch(st, {[&](State& s) { ex(parts[i], s); }, [](State&) {}});
+                }
+                return;
+            }
+            case NK::Ternary: borrow(e->b, st); branch(st, {[&](State& s) { ex(e->a, s); }, [&](State& s) { ex(e->c, s); }}); return;
+            case NK::Walrus: ex(e->a, st); if (e->name >= 0) assign(e->name, st); return;
+            case NK::ListComp: case NK::SetComp: case NK::DictComp: case NK::GenComp: {
+                for (int pass = 0; pass < 2; pass++) {
+                    for (Node* f : e->list) if (f && f->k == NK::CompFor) { borrow(f->b, st); target(f->a, st); for (Node* c : f->list) ex(c, st); }
+                    ex(e->a, st);
+                    ex(e->b, st);
+                }
+                return;
+            }
+            case NK::Query:
+                for (Node* x : e->list2) ex(x, st);
+                for (int pass = 0; pass < 2; pass++)
+                    for (Node* q : e->list) {
+                        ex(q->a, st);
+                        if (q->name >= 0) assign(q->name, st);
+                        ex(q->b, st); ex(q->c, st);
+                        for (Node* x : q->list) ex(x, st);
+                        if (q->name2 >= 0) assign(q->name2, st);
+                    }
+                return;
+            case NK::IfExpr: case NK::MatchExpr: case NK::DoBlock: stmt(e, st); return;
+            default:
+                for (Node* x : {e->a, e->b, e->c, e->d}) ex(x, st);
+                for (Node* x : e->list) ex(x, st);
+                for (Node* x : e->list2) ex(x, st);
+        }
+    }
+
+    void block(Node* b, State& st) {
+        if (!b) return;
+        if (b->k != NK::Block) { stmt(b, st); return; }
+        const int saved = exitDepth;
+        if (!b->list.empty() && b->list.back()) {
+            NK k = b->list.back()->k;
+            if (k == NK::Return || k == NK::Raise) exitDepth = 0;
+            else if (k == NK::Break && !loops.empty()) exitDepth = std::min(exitDepth, (int)loops.size());
+        }
+        // zmienne zadeklarowane w bloku (x: T = ...) znikają za nim: przywracamy stan zewnętrznych o tej samej nazwie
+        for (Node* s : b->list) stmt(s, st);
+        exitDepth = saved;
+    }
+    void loop(Node* iter, Node* at, const std::function<void(State&)>& body, State& st) {
+        State entry = st;
+        loops.push_back({iter ? pathOf(iter) : "", at});
+        const int saved = exitDepth;
+        exitDepth = 1 << 30;
+        for (int pass = 0; pass < 2; pass++) {       // drugie przejście widzi stan po poprzednim obiegu
+            State s = st;
+            breaks.push_back({});
+            breaks.back().dead = true;
+            body(s);
+            State b = breaks.back();
+            breaks.pop_back();
+            merge(st, s);
+            merge(st, b);
+        }
+        exitDepth = saved;
+        loops.pop_back();
+        merge(st, entry);
+    }
+    std::vector<State> breaks;
+
+    bool resource(Node* e, Gone& kind) {
+        if (!e || e->k != NK::Call) return false;
+        Node* c = e->a;
+        if (c->k == NK::Name) {
+            Sym s = resolve(c->name);
+            static const int openId = intern("open");
+            if (c->name == openId && s.k == Sym::NativeFn) { kind = Gone::Closed; return true; }
+            return false;
+        }
+        if (c->k != NK::Attr) return false;
+        Sym b = symOf(c->a);
+        std::string n = nameOf(c->name);
+        if (b.k != Sym::Native) return false;
+        if (b.native == "ffi" && n == "alloc") { kind = Gone::Freed; return true; }
+        if ((b.native == "socket" && (n == "socket" || n == "create_connection")) || (b.native == "sqlite3" && n == "connect") ||
+            (b.native == "gzip" && n == "open")) { kind = Gone::Closed; return true; }
+        return false;
+    }
+    void gpu(std::vector<Node*>& decs) {
+        for (Node* d : decs) {
+            Node* e = d && d->k == NK::Call ? d->a : d;
+            while (e && e->k == NK::Attr) e = e->a;
+            if (!e || e->k != NK::Name) continue;
+            std::string n = nameOf(e->name);
+            if ((n == "cuda" || n == "device" || n == "gpu") && resolve(e->name).k == Sym::None)
+                ck.issue(CheckKind::Gpu, d, "@" + n + ": Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — "
+                                            "usuń @" + n + " (interpreter) albo użyj @jit (kod natywny CPU)");
+            else ex(d, *scratch());
+        }
+    }
+    State* scratch() { static State s; s = State(); return &s; }
+
+    void stmt(Node* s, State& st) {
+        if (!s) return;
+        switch (s->k) {
+            case NK::Block: block(s, st); return;
+            case NK::Assign: {
+                if (s->a && s->a->k == NK::Name && s->list.size() == 1 && s->list[0]->k == NK::Name) { useVar(s->a, st); released.insert(s->a->name); mention(s->a, resolve(s->a->name)); }
+                else ex(s->a, st);
+                for (Node* t : s->list) target(t, st);
+                if (s->list.size() == 1 && s->list[0]->k == NK::Name) bindResource(s->list[0]->name, s->a, s, st);
+                return;
+            }
+            case NK::Decl:
+                ex(s->a, st);
+                assign(s->name, st);
+                bindResource(s->name, s->a, s, st);
+                return;
+            case NK::AugAssign:
+                borrow(s->a, st);
+                ex(s->b, st);
+                if (s->a->k == NK::Name) {
+                    if (s->b->k == NK::List || s->b->k == NK::ListComp || containerType(typeOf(s->a->name))) write(s->a, s, "operator przypisania", st);
+                } else write(s->a->a, s->a, s->a->k == NK::Attr ? "przypisanie do pola" : "przypisanie do elementu", st);
+                return;
+            case NK::ExprStmt: borrow(s->a, st); return;
+            case NK::Return: case NK::Raise: ex(s->a, st); ex(s->b, st); st.dead = true; return;
+            case NK::Break: if (!breaks.empty()) merge(breaks.back(), st); st.dead = true; return;
+            case NK::Continue: if (!breaks.empty()) merge(breaks.back(), st); st.dead = true; return;
+            case NK::If: case NK::IfExpr: {
+                State cur = st, res;
+                res.dead = true;
+                for (size_t i = 0; i < s->list.size(); i++) {
+                    borrow(s->list[i], cur);
+                    State b = cur;
+                    block(s->list2[i], b);
+                    merge(res, b);
+                }
+                if (s->c) block(s->c, cur);
+                merge(res, cur);
+                st = res;
+                return;
+            }
+            case NK::While:
+                loop(nullptr, s, [&](State& x) { borrow(s->a, x); block(s->b, x); }, st);
+                block(s->c, st);
+                return;
+            case NK::For: {
+                borrow(s->b, st);
+                Node* it = s->b;
+                if (it->k == NK::Call && it->a->k == NK::Name && nameOf(it->a->name) == "enumerate" && !it->list.empty()) it = it->list[0]->a;
+                loop(it, s, [&](State& x) { target(s->a, x); block(s->c, x); }, st);
+                block(s->d, st);
+                return;
+            }
+            case NK::Try: {
+                State before = st, moved;
+                tryStates.push_back(&moved);
+                block(s->a, st);
+                tryStates.pop_back();
+                State h = before;
+                for (auto& g : moved.gone) h.gone[g.first] = g.second;
+                State res = st;
+                if (s->b) block(s->b, res);
+                for (Node* c : s->list) {
+                    State x = h;
+                    ex(c->a, x);
+                    if (c->name >= 0) assign(c->name, x);
+                    block(c->b, x);
+                    merge(res, x);
+                }
+                if (s->c) { bool d = res.dead; if (d) { res = h; } block(s->c, res); res.dead = res.dead || d; }
+                st = res;
+                return;
+            }
+            case NK::With:
+                for (Node* w : s->list) { ex(w->a, st); target(w->b, st); }
+                block(s->c, st);
+                return;
+            case NK::Match: case NK::MatchExpr: {
+                borrow(s->a, st);
+                State res;
+                res.dead = true;
+                for (Node* c : s->list) {
+                    State x = st;
+                    patternNames(c->a, [&](int n) { assign(n, x); });
+                    if (c->b) borrow(c->b, x);
+                    if (c->flag) block(c->c, x); else ex(c->c, x);
+                    merge(res, x);
+                }
+                if (s->k == NK::Match || res.dead) merge(res, st);
+                st = res;
+                return;
+            }
+            case NK::DoBlock: block(s->a, st); return;
+            case NK::Defer: {
+                State x = st;                       // wykona się na końcu funkcji
+                ex(s->a, x);
+                return;
+            }
+            case NK::FuncDef: gpu(s->fn->decorators); nestedFn(s, s->fn, false, s->fn->isMethod ? ClassRef{} : cls, st); return;
+            case NK::ClassDef: classDef(s, st); return;
+            case NK::Test: {
+                if (s->fn) for (auto& p : s->fn->params) ex(p.deflt, st);
+                Scope t(ck, this, s->fn ? s->fn : testFn(), false, {});
+                t.pre = s->b;
+                t.run(s->a, false);
+                return;
+            }
+            default: ex(s, st);
+        }
+    }
+    static FuncDecl* testFn() { static FuncDecl* f = [] { auto* d = new FuncDecl(); d->name = "test"; d->needs = NEED_ALL; return d; }(); return f; }
+    Node* pre = nullptr;                       // warunek where testu
+
+    void bindResource(int name, Node* value, Node* at, State& st) {
+        Gone k;
+        if (!resource(value, k)) return;
+        st.res[name] = k;
+        if (k == Gone::Freed) allocs.emplace(name, at);
+    }
+
+    void classDef(Node* s, State& st) {
+        ClassDecl* c = s->cls;
+        gpu(c->decorators);
+        for (Node* b : c->bases) ex(b, st);
+        ClassRef r{c, ck.mod};
+        if (!c->body) return;
+        for (Node* m : c->body->list) {
+            if (!m) continue;
+            if (m->k == NK::FuncDef) { gpu(m->fn->decorators); if (m->fn->body) nestedFn(m, m->fn, false, r, st); }
+            else if (m->k == NK::PropDef) { for (Node* a : {m->a, m->b}) if (a && a->fn) nestedFn(a, a->fn, false, r, st); ex(m->c, st); }
+            else if (m->k == NK::Decl) ex(m->a, st);
+            else stmt(m, st);
+        }
+    }
+
+    void prepare(Node* body) {
+        assignedIn(body, assigned, nested, imports);
+        std::function<void(Node*)> scan = [&](Node* n) {
+            if (!n) return;
+            if (n->k == NK::Lambda || n->k == NK::FuncDef) { if (n->fn) freeNames(n->fn, captured, !fn); return; }
+            if (n->k == NK::ClassDef) { namesIn(n->cls->body, captured, !fn); return; }
+            if (n->k == NK::Defer) { namesIn(n->a, captured); std::map<int, Node*> x; namesIn(n->a, x); for (auto& p : x) released.insert(p.first); }
+            if (n->k == NK::Decl && n->type) declared[n->name] = n->type;
+            Node* t = n->k == NK::Assign && n->list.size() == 1 && n->list[0]->k == NK::Name ? n->list[0] : n->k == NK::Decl ? n : nullptr;
+            if (t && n->a && assigned[t->name] == 1) {
+                if (n->a->k == NK::Name && !param(t->name)) aliases[t->name] = n->a;
+                if (n->a->k == NK::Call) created[t->name] = n->a;
+            }
+            for (Node* x : {n->a, n->b, n->c, n->d}) scan(x);
+            for (Node* x : n->list) scan(x);
+            for (Node* x : n->list2) scan(x);
+        };
+        scan(body);
+    }
+    void run(Node* body, bool expr) {
+        if (!body) return;
+        prepare(body);
+        State st;
+        ex(pre, st);
+        if (expr) ex(body, st); else block(body, st);
+        for (auto& [n, at] : allocs)
+            if (!released.count(n) && !captured.count(n))
+                ck.issue(CheckKind::Ownership, at, "pamięć '" + nameOf(n) + "' z ffi.alloc nigdy nie jest zwalniana — dodaj: defer ffi.free(" + nameOf(n) + ");");
+    }
+};
+
+} // namespace
+
+// ======================================================================= interfejs
+const char* checkKindName(CheckKind k) {
+    return k == CheckKind::Gpu ? "błąd GPU" : k == CheckKind::Ownership ? "błąd własności" : "błąd zależności";
+}
+
+std::vector<CheckIssue> checkProgram(Node* prog, const std::string& file, const CheckOptions& opt) {
+    Mod m;
+    m.file = file;
+    collectDecls(prog, m);
+    Checker ck{&m, opt, {}, {}, {}, {}};
+    for (auto& c : m.classes) if (c.second->body) for (Node* s : c.second->body->list) if (s && s->k == NK::FuncDef) ck.methodNames.insert(s->fn->nameId);
+    Scope top(ck, nullptr, nullptr, false, {});
+    top.run(prog, false);
+    std::stable_sort(ck.out.begin(), ck.out.end(), [](auto& a, auto& b) { return a.line != b.line ? a.line < b.line : a.col < b.col; });
+    return ck.out;
+}
+
+void clearCheckCache() { modCache().clear(); }
+
+static SyntaxError toError(const CheckIssue& i, const std::string& file) {
+    SyntaxError e(i.msg, file, i.line, i.col);
+    e.kind = checkKindName(i.kind);
+    return e;
+}
+
+void enforceChecks(Node* prog, const std::string& file, const CheckOptions& opt) {
+    auto v = checkProgram(prog, file, opt);
+    if (v.empty()) return;
+    SyntaxError e = toError(v[0], file);
+    for (size_t i = 1; i < v.size(); i++) e.more.push_back(toError(v[i], file));
+    throw e;
+}
+
+std::string SyntaxError::report() const {
+    std::string o = file + ":" + std::to_string(line) + ":" + std::to_string(col) + ": " + tr(kind.empty() ? "błąd składni" : kind) + ": " + tr(what());
+    for (auto& e : more) o += "\n" + e.report();
+    return o;
+}
+
+// ======================================================================= axiom check / axiom needs
+namespace {
+size_t offsetOf(const std::string& src, int line, int col) {      // kolumna w znakach
+    size_t p = 0;
+    for (int l = 1; l < line; l++) { p = src.find('\n', p); if (p == std::string::npos) return p; p++; }
+    for (int c = 1; c < col && p < src.size(); c++) { p++; while (p < src.size() && ((unsigned char)src[p] & 0xC0) == 0x80) p++; }
+    return p;
+}
+
+// Dopisuje brakujące `needs` i `mut`. Jedna deklaracja pociąga kolejne (u wywołujących), więc do skutku.
+} // namespace
+
+int addMissingMarks(std::string& src, const std::string& file) {
+    Node* prog = parseSource(src, file);
+    std::map<FuncDecl*, uint8_t> needs;
+    std::set<Param*> muts;
+    for (int round = 0; round < 1000; round++) {
+        bool any = false;
+        for (auto& i : checkProgram(prog, file)) {
+            if (i.fn && (i.needs & ~i.fn->needs)) { needs[i.fn] |= i.needs & ~i.fn->needs; i.fn->needs |= i.needs; any = true; }
+            if (i.param && i.param->line && i.param->mode == ParamMode::Read) { muts.insert(i.param); i.param->mode = ParamMode::Mut; any = true; }
+        }
+        if (!any) break;
+    }
+    std::map<size_t, std::string> edits;
+    for (auto& [f, m] : needs) {
+        size_t p = f->needsLine ? offsetOf(src, f->needsLine, f->needsCol) : std::string::npos;
+        if (p == std::string::npos) continue;
+        std::string& e = edits[p];                        // akcesory właściwości mają wspólną klauzulę
+        if (!e.empty()) continue;
+        if (f->hasNeeds) e = needNames(m) + ", ";
+        else e = std::string(p > 0 && src[p - 1] != ' ' ? " " : "") + "needs " + needNames(m) + (src[p] == ';' ? "" : " ");
+    }
+    for (Param* p : muts) edits[offsetOf(src, p->line, p->col)] = "mut ";
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) if (it->first != std::string::npos) src.insert(it->first, it->second);
+    return (int)edits.size();
+}
+
+int toolCheck(const std::vector<std::string>& args) {
+    bool fix = false;
+    std::vector<std::string> paths;
+    for (auto& a : args) if (a == "--fix") fix = true; else paths.push_back(a);
+    if (paths.empty()) { std::fprintf(stderr, "%s\n", L("użycie: axiom check [--fix] <plik.ax|katalog...>", "usage: axiom check [--fix] <file.ax|dir...>")); return 2; }
+    int rc = 0;
+    std::vector<std::string> files;
+    for (auto& p : paths) { auto v = collectAxFiles({p}, false); if (v.empty()) v.push_back(p); files.insert(files.end(), v.begin(), v.end()); }
+    for (auto& f : files) {
+        std::string src;
+        if (!readAllFile(f, src)) { std::fprintf(stderr, "axiom: %s%s'\n", tr("nie można otworzyć pliku '").c_str(), f.c_str()); return 2; }
+        try {
+            if (fix) {
+                int n = addMissingMarks(src, f);
+                if (n) {
+                    if (!writeAllFile(f, src)) { std::fprintf(stderr, "axiom: %s%s'\n", tr("nie można zapisać pliku '").c_str(), f.c_str()); return 2; }
+                    std::printf("%s: %s %d\n", f.c_str(), L("poprawiono:", "fixed:"), n);
+                    modCache().clear();
+                }
+            }
+            enforceChecks(parseSource(src, f), f);
+            std::printf("%s: %s\n", f.c_str(), tr("składnia poprawna").c_str());
+        } catch (SyntaxError& se) {
+            std::fflush(stdout);
+            std::fprintf(stderr, "%s\n", se.report().c_str());
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+int toolNeeds(const std::vector<std::string>& args) {
+    if (args.empty()) { std::fprintf(stderr, "%s\n", L("użycie: axiom needs <plik.ax|katalog...>", "usage: axiom needs <file.ax|dir...>")); return 2; }
+    int rc = 0;
+    for (auto& f : collectAxFiles(args, false)) {
+        std::string src;
+        if (!readAllFile(f, src)) { std::fprintf(stderr, "axiom: %s%s'\n", tr("nie można otworzyć pliku '").c_str(), f.c_str()); return 2; }
+        try {
+            Node* prog = parseSource(src, f);
+            std::printf("%s\n", f.c_str());
+            uint8_t all = 0;
+            bool any = false;
+            std::function<void(Node*, const std::string&)> go = [&](Node* n, const std::string& prefix) {
+                if (!n) return;
+                if (n->k == NK::FuncDef && n->fn->hasNeeds) {
+                    std::printf("  %-32s %s\n", (prefix + n->fn->name).c_str(), needNames(n->fn->needs).c_str());
+                    all |= n->fn->needs;
+                    any = true;
+                }
+                std::string p = n->k == NK::FuncDef ? prefix + n->fn->name + "." : n->cls ? prefix + n->cls->name + "." : prefix;
+                for (Node* x : {n->a, n->b, n->c, n->d}) go(x, p);
+                for (Node* x : n->list) go(x, p);
+                for (Node* x : n->list2) go(x, p);
+                if (n->fn) go(n->fn->body, p);
+                if (n->cls) go(n->cls->body, p);
+            };
+            go(prog, "");
+            if (any) std::printf("  %s: %s\n", L("razem", "total"), needNames(all).c_str());
+            else std::printf("  %s\n", L("(żadna funkcja nie deklaruje zależności)", "(no function declares dependencies)"));
+            enforceChecks(prog, f);
+        } catch (SyntaxError& se) {
+            std::fflush(stdout);
+            std::fprintf(stderr, "%s\n", se.report().c_str());
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+} // namespace ax

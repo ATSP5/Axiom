@@ -7,7 +7,7 @@
 
 namespace ax {
 
-Value mkBytes(std::string d) { return Value::obj(std::make_shared<BytesObj>(std::move(d))); }
+Value mkBytes(std::string d) { return Value::obj(makeObj<BytesObj>(std::move(d))); }
 
 std::string bytesRepr(const std::string& d) {
     bool dq = d.find('\'') != std::string::npos && d.find('"') == std::string::npos;

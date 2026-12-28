@@ -1,0 +1,16 @@
+# Wejście testu cmd_test_wlasciwosci: testy własności (dane losowe, upraszczanie przykładu).
+struct Punkt { x: int; y: int; }
+enum Kolor { Czerwony, Zielony }
+class Konto { s: int; con(s: int) { this.s = s; } }
+fun sortuj(xs: List<int>) { return sorted(set(xs)); }
+test "sort zachowuje długość" (xs: List<int>) { assert(len(sortuj(xs)) == len(xs)); }
+test "odwrócenie dwa razy" (xs: List<int>) { assert(list(reversed(list(reversed(xs)))) == xs); }
+test "suma mniejsza od 1000" (a: int, b: int in 1 to 5000) where a > 0 { assert(a + b < 1000); }
+test "struct" (p: Punkt, k: Kolor, ko: Konto) { assert(p.x <= p.y or k == Kolor.Czerwony); }
+test "tekst" (s: str) { assert(s.upper().lower() == s.lower()); assert("ł" not in s); }
+test "utf8" (s: str) { assert(s.encode("utf-8").decode("utf-8") == s); }
+test "slownik" (d: Dict<str, List<int>>, o: int?, t: Tuple<int, bool>, f: f64, u: u8, z: Set<int>) { assert(u <= 255 and len(d) < 4); }
+test "zły typ" (f: fn) { }
+test "rzadki" (a: int) where a == 123456 { }
+test "zależne" (n: int in 1 to 10, i: int in range(0, n)) { assert(i < n); }
+test "mutacja" (xs: List<int>) { xs.append(1); assert(len(xs) < 4); }

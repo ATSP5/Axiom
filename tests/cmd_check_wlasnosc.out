@@ -1,0 +1,33 @@
+narzedzia/wlasnosc.ax:6:18: błąd własności: metoda 'append' zmienia parametr 'xs', który funkcja 'zle1' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc.ax:7:22: błąd własności: przekazanie do 'mut xs' w 'dodaj' zmienia parametr 'xs', który funkcja 'zle2' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc.ax:8:29: błąd własności: nie można oddać parametru 'xs', bo funkcja go tylko pożycza — zadeklaruj: move xs
+narzedzia/wlasnosc.ax:9:44: błąd własności: zmienna 'a' została oddana (move) w linii 9 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
+narzedzia/wlasnosc.ax:10:56: błąd własności: zmienna 'a' została oddana (move) w linii 10 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
+narzedzia/wlasnosc.ax:11:52: błąd własności: zmienna 'a' została oddana (move) w linii 11 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
+narzedzia/wlasnosc.ax:12:34: błąd własności: 'a' jest jednocześnie zmieniane (mut a) i przekazane jako 'b' w wywołaniu 'mieszaj'
+narzedzia/wlasnosc.ax:14:37: błąd własności: zmiana 'a' w pętli, która po nim przechodzi (linia 14) — przejdź po kopii: list(a)
+narzedzia/wlasnosc.ax:15:14: błąd własności: pamięć 'p' z ffi.alloc nigdy nie jest zwalniana — dodaj: defer ffi.free(p);
+narzedzia/wlasnosc.ax:15:21: błąd zależności: funkcja 'zle9' używa 'ffi.alloc', więc musi to deklarować — dopisz: needs ffi
+narzedzia/wlasnosc.ax:16:72: błąd własności: pamięć 'p' została zwolniona (ffi.free) w linii 16
+narzedzia/wlasnosc.ax:17:57: błąd własności: zasób 'f' został zamknięty (close) w linii 17
+narzedzia/wlasnosc.ax:18:41: błąd własności: nie można oddać zmiennej 'a': używa jej funkcja zagnieżdżona (linia 18)
+narzedzia/wlasnosc.ax:19:28: błąd własności: metoda 'append' zmienia parametr 'xs', który funkcja 'zle13' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc.ax:20:29: błąd własności: metoda 'append' zmienia parametr 'xs', który funkcja 'zle14' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc.ax:21:17: błąd własności: przypisanie do elementu zmienia parametr 'a', który funkcja 'zle15' tylko pożycza do odczytu — zadeklaruj: mut a
+narzedzia/wlasnosc.ax:21:28: błąd własności: 'del' zmienia parametr 'a', który funkcja 'zle15' tylko pożycza do odczytu — zadeklaruj: mut a
+narzedzia/wlasnosc.ax:21:43: błąd własności: przypisanie do pola zmienia parametr 'a', który funkcja 'zle15' tylko pożycza do odczytu — zadeklaruj: mut a
+narzedzia/wlasnosc.ax:21:58: błąd własności: metoda 'append' zmienia parametr 'a', który funkcja 'zle15' tylko pożycza do odczytu — zadeklaruj: mut a
+narzedzia/wlasnosc.ax:22:67: błąd własności: zmienna 'a' została oddana (move) w linii 22 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
+narzedzia/wlasnosc.ax:33:24: błąd własności: metoda 'wplac' zmienia parametr 'k', który funkcja 'zle17' tylko pożycza do odczytu — zadeklaruj: mut k
+narzedzia/wlasnosc.ax:35:24: błąd własności: przypisanie do pola zmienia parametr 'k', który funkcja 'zle18' tylko pożycza do odczytu — zadeklaruj: mut k
+narzedzia/wlasnosc.ax:36:24: błąd zależności: funkcja 'zle19' używa 'os.getenv', więc musi to deklarować — dopisz: needs env
+narzedzia/wlasnosc.ax:38:22: błąd zależności: funkcja 'zle20' używa 'posrednio', więc musi to deklarować — dopisz: needs env
+narzedzia/wlasnosc.ax:39:31: błąd zależności: funkcja 'zle21' używa 'posrednio', więc musi to deklarować — dopisz: needs env
+narzedzia/wlasnosc.ax:41:36: błąd własności: zmienna 'x' została oddana (move) w linii 41 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(x)
+narzedzia/wlasnosc.ax:42:53: błąd własności: metoda 'append' zmienia parametr 'xs', który funkcja 'zle23' tylko pożycza do odczytu — zadeklaruj: mut xs
+narzedzia/wlasnosc.ax:43:40: błąd własności: zmiana 'a' w pętli, która po nim przechodzi (linia 43) — przejdź po kopii: list(a)
+narzedzia/wlasnosc.ax:44:35: błąd własności: zmienna 'a' została oddana (move) w linii 44 — przypisz jej nową wartość albo przekaż kopię: copy.deepcopy(a)
+narzedzia/wlasnosc.ax:45:2: błąd GPU: @cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)
+narzedzia/wlasnosc.ax:46:6: błąd GPU: @cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)
+narzedzia/wlasnosc.ax:55:9: błąd własności: nie można oddać zmiennej 'g_mod': używa jej funkcja zagnieżdżona (linia 51)
+[exit 1]

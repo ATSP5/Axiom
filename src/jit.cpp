@@ -593,6 +593,7 @@ struct Gen {
             case NK::True: return Ex{"true", JT::Bool};
             case NK::False: return Ex{"false", JT::Bool};
             case NK::Name: return nameRef(e);
+            case NK::Move: return nameRef(e->a);
             case NK::Unary: {
                 Ex a = expr(e->a);
                 if (a.t == JT::None) return a;
@@ -1581,7 +1582,7 @@ Value makeJit(Interp& I, const Value& fn, const std::string& kind, bool strict, 
     e->elementwise = kind == "parallel" || kind == "elementwise";
     g_entries.push_back(std::move(e));
     JitEntry* raw = g_entries.back().get();
-    auto b = std::make_shared<BuiltinObj>(f->decl->name, jitInvoke);
+    auto b = makeObj<BuiltinObj>(f->decl->name, jitInvoke);
     b->data = Value::integer((int64_t)g_entries.size() - 1);
     if (kind == "aot") {   // kompilacja od razu, przy definicji (wymaga pełnych adnotacji typów)
         std::vector<JT> types;
@@ -1614,7 +1615,7 @@ Value jitDecorator(Interp& I, Value self, Args& a) {
         else if (k == "fast") fast = I.truthy(kv.second);
         else I.raise("TypeError", "@" + kind + ": nieznana opcja '" + k + "' (strict, check, fast)");
     }
-    auto b = std::make_shared<BuiltinObj>(kind, [](Interp& I2, Value s, Args& b2) -> Value {
+    auto b = makeObj<BuiltinObj>(kind, [](Interp& I2, Value s, Args& b2) -> Value {
         argCount(I2, b2, 1, 1, "dekorator");
         auto* t = as<TupleObj>(s);
         return makeJit(I2, b2.pos[0], as<StrObj>(t->items[0])->s, t->items[1].b, t->items[2].b, t->items[3].b);
@@ -1635,7 +1636,7 @@ Value jitStatus(Interp& I, Value, Args& a) {
 void installJit(Interp& I, const EnvRef& builtins) {
     (void)I;
     for (const char* k : {"jit", "aot", "parallel_fn", "elementwise"}) {
-        auto b = std::make_shared<BuiltinObj>(k, jitDecorator);
+        auto b = makeObj<BuiltinObj>(k, jitDecorator);
         b->data = mkStr(std::string(k) == "parallel_fn" ? "parallel" : k);
         builtins->define(intern(k), Value::obj(b));
     }

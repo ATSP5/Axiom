@@ -1,0 +1,13 @@
+NeedsError: funkcja 'ukryte' używa 'czytaj', więc musi to deklarować — dopisz: needs fs
+NeedsError: funkcja 'ukryte2' używa 'get_rozmiar', więc musi to deklarować — dopisz: needs fs
+NeedsError: funkcja 'ukryte3' używa 'set_rozmiar', więc musi to deklarować — dopisz: needs fs
+NeedsError: funkcja 'ukryte5' używa 'czytaj', więc musi to deklarować — dopisz: needs fs
+funkcja 'ukryte4' używa 'os.getcwd', więc musi to deklarować — dopisz: needs fs
+exec(): kod w exec() używa 'os.getcwd', więc musi to deklarować — dopisz: needs fs
+funkcja 'gen' używa 'czytaj', więc musi to deklarować — dopisz: needs fs
+5 1 1 [1]
+3 2 1
+[0, 1, 2] [0, 1, 2]
+[9]
+1
+[exit 0]

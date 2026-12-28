@@ -13,15 +13,15 @@ static int N(const char* s) { return intern(s); }
 
 Value Interp::makeQuery(const Value& source) {
     if (isKind(source, Kind::Query)) return source;
-    auto q = std::make_shared<QueryObj>();
+    auto q = makeObj<QueryObj>();
     q->source = source;
     return Value::obj(q);
 }
 
 // ======================================================================= wyrażenia zapytań
 Value Interp::evalQueryExpr(Node* qn, const EnvRef& env) {
-    auto q = std::make_shared<QueryObj>();
-    q->source = Value::obj(std::make_shared<ThunkObj>(qn, env));
+    auto q = makeObj<QueryObj>();
+    q->source = Value::obj(makeObj<ThunkObj>(qn, env));
     q->parallel = qn->flag;
     if (!qn->list2.empty()) {
         Node tmp(NK::Call, qn->line, qn->col);
@@ -80,7 +80,11 @@ std::vector<Value> Interp::runThunk(ThunkObj* t) {
             }
             case NK::QWhere: {
                 std::vector<EnvRef> next;
-                for (auto& r : rows) if (truthy(eval(c->a, r))) next.push_back(r);
+                next.reserve(rows.size());
+                for (auto& r : rows) {
+                    Value ok = eval(c->a, r);
+                    if (ok.isBool() ? ok.b : truthy(ok)) next.push_back(std::move(r));
+                }
                 rows = std::move(next);
                 break;
             }
@@ -97,7 +101,7 @@ std::vector<Value> Interp::runThunk(ThunkObj* t) {
             case NK::QJoin: {
                 Value src = eval(c->a, base);
                 std::vector<Value> inner = toVector(src);
-                auto index = std::make_shared<DictObj>();
+                auto index = makeObj<DictObj>();
                 std::vector<std::vector<Value>> buckets;
                 for (auto& it : inner) {
                     EnvRef ke = newEnv(base);
@@ -191,14 +195,14 @@ std::vector<Value> Interp::runThunk(ThunkObj* t) {
                 break;
             }
             case NK::QGroup: {
-                auto index = std::make_shared<DictObj>();
+                auto index = makeObj<DictObj>();
                 std::vector<Ref> groups;
                 for (auto& r : rows) {
                     Value k = eval(c->b, r);
                     Value* slot = index->find(k);
                     GroupObj* g;
                     if (!slot) {
-                        auto ng = std::make_shared<GroupObj>();
+                        auto ng = makeObj<GroupObj>();
                         ng->key = k;
                         index->set(k, Value::integer((int64_t)groups.size()));
                         groups.push_back(ng);
@@ -371,13 +375,13 @@ std::vector<Value> Interp::materialize(QueryObj* q) {
                 break;
             case QOp::GroupBy: {
                 DictObj index;
-                std::vector<std::shared_ptr<GroupObj>> groups;
+                std::vector<Ptr<GroupObj>> groups;
                 for (auto& x : items) {
                     Value k = call1(st.f1, x);
                     hashValue(k);
                     Value* slot = index.find(k);
                     if (!slot) {
-                        auto g = std::make_shared<GroupObj>();
+                        auto g = makeObj<GroupObj>();
                         g->key = k;
                         index.set(k, Value::integer((int64_t)groups.size()));
                         groups.push_back(g);
@@ -496,7 +500,7 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
         return v.i;
     };
     auto withStep = [&](QOp op, Value f1 = Value(), Value f2 = Value(), Value f3 = Value(), Value f4 = Value(), int64_t n = 0, bool desc = false) {
-        auto nq = std::make_shared<QueryObj>(*q);
+        auto nq = makeObj<QueryObj>(*q);
         QueryStep st;
         st.op = op; st.f1 = f1; st.f2 = f2; st.f3 = f3; st.f4 = f4; st.n = n; st.desc = desc;
         nq->steps.push_back(st);
@@ -551,7 +555,7 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
         case QM::GroupJoin: return withStep(QOp::GroupJoin, arg(0), arg(1), arg(2), opt(3, "result"));
         // ---------------------------------------------------- tryb wykonania
         case QM::Par: {
-            auto nq = std::make_shared<QueryObj>(*q);
+            auto nq = makeObj<QueryObj>(*q);
             nq->parallel = true;
             for (auto& kv : a.kw) {
                 const std::string& k = nameOf(kv.first);
@@ -564,11 +568,11 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
             }
             return Value::obj(nq);
         }
-        case QM::Seq: { auto nq = std::make_shared<QueryObj>(*q); nq->parallel = false; return Value::obj(nq); }
-        case QM::Ordered: { auto nq = std::make_shared<QueryObj>(*q); nq->ordered = true; return Value::obj(nq); }
-        case QM::Unordered: { auto nq = std::make_shared<QueryObj>(*q); nq->ordered = false; return Value::obj(nq); }
+        case QM::Seq: { auto nq = makeObj<QueryObj>(*q); nq->parallel = false; return Value::obj(nq); }
+        case QM::Ordered: { auto nq = makeObj<QueryObj>(*q); nq->ordered = true; return Value::obj(nq); }
+        case QM::Unordered: { auto nq = makeObj<QueryObj>(*q); nq->ordered = false; return Value::obj(nq); }
         case QM::WithCancel: return qv;
-        case QM::Cache: { auto nq = std::make_shared<QueryObj>(); nq->source = mkList(materialize(q)); nq->parallel = q->parallel; nq->ordered = q->ordered; return Value::obj(nq); }
+        case QM::Cache: { auto nq = makeObj<QueryObj>(); nq->source = mkList(materialize(q)); nq->parallel = q->parallel; nq->ordered = q->ordered; return Value::obj(nq); }
         default: break;
     }
 
@@ -580,12 +584,12 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
         case QM::ToTuple: return mkTuple(items);
         case QM::Len: return Value::integer((int64_t)items.size());
         case QM::ToSet: {
-            auto s = std::make_shared<SetObj>();
+            auto s = makeObj<SetObj>();
             for (auto& x : items) { hashValue(x); s->d.set(x, Value()); }
             return Value::obj(s);
         }
         case QM::ToDict: {
-            auto d = std::make_shared<DictObj>();
+            auto d = makeObj<DictObj>();
             Value kf = opt(0, "key"), vf = opt(1, "value");
             for (auto& x : items) {
                 Value k, v;
@@ -600,7 +604,7 @@ Value Interp::queryMethod(const Value& self, int name, Args& a, bool& found) {
             return Value::obj(d);
         }
         case QM::ToLookup: {
-            auto d = std::make_shared<DictObj>();
+            auto d = makeObj<DictObj>();
             Value kf = arg(0), vf = opt(1, "value");
             for (auto& x : items) {
                 Value k = call1(kf, x);

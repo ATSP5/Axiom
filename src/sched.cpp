@@ -29,16 +29,16 @@ struct TaskRt {
 };
 
 struct Sched {
-    std::deque<std::shared_ptr<TaskObj>> queue;      // zadania zawieszone (gotowe i czekające)
+    std::deque<Ptr<TaskObj>> queue;      // zadania zawieszone (gotowe i czekające)
     std::vector<TaskObj*> running;                   // stos aktualnie wykonywanych zadań
-    std::vector<std::shared_ptr<TaskObj>> failed;    // zakończone wyjątkiem (do raportu, jeśli nikt nie odebrał)
+    std::vector<Ptr<TaskObj>> failed;    // zakończone wyjątkiem (do raportu, jeśli nikt nie odebrał)
     int64_t created = 0;
 };
 Sched g_s;
 
 TaskRt* rt(TaskObj* t) { return static_cast<TaskRt*>(t->rt.get()); }
 
-void resumeTask(Interp& I, const std::shared_ptr<TaskObj>& t) {
+void resumeTask(Interp& I, const Ptr<TaskObj>& t) {
     TaskRt* r = rt(t.get());
     std::swap(I.frames, r->frames);
     std::swap(I.deferStack, r->defers);
@@ -143,7 +143,7 @@ void schedSleep(Interp& I, double seconds) {
 }
 
 Value schedSpawn(Interp& I, std::function<Value()> body, const std::string& name) {
-    auto t = std::make_shared<TaskObj>();
+    auto t = makeObj<TaskObj>();
     t->done = false;
     t->name = name.empty() ? "zadanie-" + std::to_string(++g_s.created) : name;
     auto r = std::make_shared<TaskRt>();
@@ -154,7 +154,7 @@ Value schedSpawn(Interp& I, std::function<Value()> body, const std::string& name
             Value v = body();
             // spawn f() dla funkcji async: wynikiem jest wynik zadania wewnętrznego
             while (isKind(v, Kind::Task)) {
-                auto inner = std::static_pointer_cast<TaskObj>(v.o);
+                auto inner = Ptr<TaskObj>(as<TaskObj>(v));
                 TaskObj* in = inner.get();
                 in->observed = true;
                 try {
@@ -523,7 +523,7 @@ Value schedGather(Interp& I, Args& a) {
         auto* t = as<TaskObj>(x);
         if (!t->done) schedWait(I, [t] { return t->done; }, 0);
     }
-    auto out = std::make_shared<TaskObj>();
+    auto out = makeObj<TaskObj>();
     std::vector<Value> results;
     for (auto& x : ts) {
         if (isKind(x, Kind::Task)) {

@@ -26,6 +26,10 @@ struct SyntaxError : std::runtime_error {
     int line, col;
     SyntaxError(const std::string& msg, std::string f, int l, int c)
         : std::runtime_error(msg), file(std::move(f)), line(l), col(c) {}
+    // błąd kontroli przed uruchomieniem (check.cpp): rodzaj ("błąd własności"...) i pozostałe błędy pliku
+    std::string kind;
+    std::vector<SyntaxError> more;
+    std::string report() const;        // "plik:linia:kolumna: rodzaj: opis", po jednym w linii
 };
 
 class Lexer {

@@ -18,8 +18,8 @@ namespace {
 
 using M = MatrixObj;
 
-std::shared_ptr<M> newM(int64_t r, int64_t c) { return std::make_shared<M>(r, c); }
-Value V(std::shared_ptr<M> m) { return Value::obj(std::move(m)); }
+Ptr<M> newM(int64_t r, int64_t c) { return makeObj<M>(r, c); }
+Value V(Ptr<M> m) { return Value::obj(std::move(m)); }
 M* mat(const Value& v) { return as<M>(v); }
 bool isM(const Value& v) { return isKind(v, Kind::Matrix); }
 
@@ -51,7 +51,7 @@ Value scalarC(double re, double im) { return im == 0 ? Value::flt(re) : mkComple
 
 // Dowolna wartość -> macierz: macierz, liczba (1x1), lista liczb (wektor wierszowy), lista list.
 // allowC: przyjmuje liczby zespolone i macierze zespolone; bez niego zgłasza błąd zamiast gubić część urojoną.
-std::shared_ptr<M> toMx(Interp& I, const Value& v, const char* what, bool allowC) {
+Ptr<M> toMx(Interp& I, const Value& v, const char* what, bool allowC) {
     if (isM(v)) {
         const M* s = mat(v);
         if (cplx(s) && !allowC) noComplex(I, what);
@@ -111,13 +111,13 @@ std::shared_ptr<M> toMx(Interp& I, const Value& v, const char* what, bool allowC
     }
     I.raise("TypeError", std::string(what) + ": nie można zamienić '" + I.typeName(v) + "' na macierz");
 }
-std::shared_ptr<M> toM(Interp& I, const Value& v, const char* what) { return toMx(I, v, what, false); }
-std::shared_ptr<M> toMC(Interp& I, const Value& v, const char* what) { return toMx(I, v, what, true); }
+Ptr<M> toM(Interp& I, const Value& v, const char* what) { return toMx(I, v, what, false); }
+Ptr<M> toMC(Interp& I, const Value& v, const char* what) { return toMx(I, v, what, true); }
 
 std::string shapeStr(const M* m) { return std::to_string(m->r) + "x" + std::to_string(m->c); }
 
 // Broadcasting: wymiary zgodne, gdy równe albo jeden z nich wynosi 1.
-std::shared_ptr<M> broadcast(Interp& I, const M* a, const M* b, const char* opn, const std::function<double(double, double)>& f) {
+Ptr<M> broadcast(Interp& I, const M* a, const M* b, const char* opn, const std::function<double(double, double)>& f) {
     auto dim = [&](int64_t x, int64_t y) -> int64_t {
         if (x == y || y == 1) return x;
         if (x == 1) return y;
@@ -131,7 +131,7 @@ std::shared_ptr<M> broadcast(Interp& I, const M* a, const M* b, const char* opn,
     return out;
 }
 
-std::shared_ptr<M> matmul(Interp& I, const M* a, const M* b) {
+Ptr<M> matmul(Interp& I, const M* a, const M* b) {
     if (a->c != b->r) I.raise("ValueError", "mnożenie macierzowe: niezgodne wymiary " + shapeStr(a) + " i " + shapeStr(b) +
                                           " (element po elemencie: '.*')");
     auto out = newM(a->r, b->c);
@@ -146,7 +146,7 @@ std::shared_ptr<M> matmul(Interp& I, const M* a, const M* b) {
     return out;
 }
 
-std::shared_ptr<M> cbroadcast(Interp& I, const M* a, const M* b, const char* opn, const std::function<Cx(Cx, Cx)>& f) {
+Ptr<M> cbroadcast(Interp& I, const M* a, const M* b, const char* opn, const std::function<Cx(Cx, Cx)>& f) {
     auto dim = [&](int64_t x, int64_t y) -> int64_t {
         if (x == y || y == 1) return x;
         if (x == 1) return y;
@@ -165,7 +165,7 @@ std::shared_ptr<M> cbroadcast(Interp& I, const M* a, const M* b, const char* opn
     return out;
 }
 
-std::shared_ptr<M> cmatmul(Interp& I, const M* a, const M* b) {
+Ptr<M> cmatmul(Interp& I, const M* a, const M* b) {
     if (a->c != b->r) I.raise("ValueError", "mnożenie macierzowe: niezgodne wymiary " + shapeStr(a) + " i " + shapeStr(b) +
                                           " (element po elemencie: '.*')");
     auto out = newM(a->r, b->c);
@@ -184,14 +184,14 @@ std::shared_ptr<M> cmatmul(Interp& I, const M* a, const M* b) {
     return out;
 }
 
-std::shared_ptr<M> eye(int64_t n) {
+Ptr<M> eye(int64_t n) {
     auto m = newM(n, n);
     for (int64_t i = 0; i < n; i++) m->d[i * n + i] = 1;
     return m;
 }
 
 // ---------------------------------------------------------------- LU z częściowym wyborem elementu głównego
-struct LU { std::shared_ptr<M> lu; std::vector<int64_t> perm; int sign = 1; bool singular = false; };
+struct LU { Ptr<M> lu; std::vector<int64_t> perm; int sign = 1; bool singular = false; };
 LU luDecompose(Interp& I, const M* a) {
     if (a->r != a->c) I.raise("ValueError", "macierz musi być kwadratowa (" + shapeStr(a) + ")");
     int64_t n = a->r;
@@ -220,7 +220,7 @@ LU luDecompose(Interp& I, const M* a) {
     }
     return res;
 }
-std::shared_ptr<M> luSolve(Interp& I, const LU& lu, const M* b) {
+Ptr<M> luSolve(Interp& I, const LU& lu, const M* b) {
     if (lu.singular) I.raise("ValueError", "macierz osobliwa (wyznacznik 0) — dla układów nadokreślonych użyj lstsq()");
     int64_t n = lu.lu->r;
     if (b->r != n) I.raise("ValueError", "solve: prawa strona ma " + std::to_string(b->r) + " wierszy, oczekiwano " + std::to_string(n));
@@ -249,13 +249,13 @@ double det(Interp& I, const M* a) {
     for (int64_t i = 0; i < a->r; i++) r *= lu.lu->d[i * a->r + i];
     return r;
 }
-std::shared_ptr<M> inv(Interp& I, const M* a) {
+Ptr<M> inv(Interp& I, const M* a) {
     LU lu = luDecompose(I, a);
     auto id = eye(a->r);
     return luSolve(I, lu, id.get());
 }
 // Najmniejsze kwadraty (QR Householdera): min ||A x - b||
-std::shared_ptr<M> lstsq(Interp& I, const M* a, const M* b) {
+Ptr<M> lstsq(Interp& I, const M* a, const M* b) {
     int64_t m = a->r, n = a->c;
     if (b->r != m) I.raise("ValueError", "lstsq: liczba wierszy A i b musi być równa");
     if (m < n) I.raise("ValueError", "lstsq: układ niedookreślony (mniej równań niż niewiadomych)");
@@ -313,7 +313,7 @@ int64_t rank(const M* a) {
     return r;
 }
 // Wartości i wektory własne macierzy symetrycznej (metoda Jacobiego).
-void eigSym(Interp& I, const M* a, std::vector<double>& vals, std::shared_ptr<M>& vecs) {
+void eigSym(Interp& I, const M* a, std::vector<double>& vals, Ptr<M>& vecs) {
     if (a->r != a->c) I.raise("ValueError", "eig: macierz musi być kwadratowa");
     int64_t n = a->r;
     for (int64_t i = 0; i < n; i++)
@@ -415,9 +415,9 @@ std::string matrixRepr(Interp& I, const Value& v) {
 
 // mat[a, b; c, d] — wiersze z elementów (liczby lub macierze sklejane poziomo), sklejane pionowo
 Value matrixLiteral(Interp& I, const std::vector<std::vector<Value>>& rows) {
-    std::vector<std::shared_ptr<M>> blocks;
+    std::vector<Ptr<M>> blocks;
     for (auto& row : rows) {
-        std::vector<std::shared_ptr<M>> parts;
+        std::vector<Ptr<M>> parts;
         for (auto& x : row) parts.push_back(toMC(I, x, "mat[...]"));
         int64_t r = -1, c = 0;
         bool anyC = false;
@@ -475,7 +475,7 @@ bool matrixTruthy(const Value& v) {
 namespace {
 // operatory, gdy choć jeden argument jest zespolony (macierz zespolona albo liczba zespolona)
 bool cmatBinop(Interp& I, int op, const Value& a, const Value& b, Value& out) {
-    auto conv = [&](const Value& v) -> std::shared_ptr<M> {
+    auto conv = [&](const Value& v) -> Ptr<M> {
         if (isM(v) || v.isNum() || isKind(v, Kind::Complex) || isKind(v, Kind::List) || isKind(v, Kind::Tuple)) return toMC(I, v, opName(op));
         return nullptr;
     };
@@ -529,12 +529,12 @@ bool cmatBinop(Interp& I, int op, const Value& a, const Value& b, Value& out) {
 bool matrixBinop(Interp& I, int op, const Value& a, const Value& b, Value& out) {
     bool am = isM(a), bm = isM(b);
     if ((am && cplx(mat(a))) || (bm && cplx(mat(b))) || isKind(a, Kind::Complex) || isKind(b, Kind::Complex)) return cmatBinop(I, op, a, b, out);
-    auto other = [&](const Value& v) -> std::shared_ptr<M> {
+    auto other = [&](const Value& v) -> Ptr<M> {
         if (isM(v)) return nullptr;
         if (v.isNum() || isKind(v, Kind::List) || isKind(v, Kind::Tuple)) return toM(I, v, opName(op));
         return nullptr;
     };
-    std::shared_ptr<M> ta, tb;
+    Ptr<M> ta, tb;
     const M* A = am ? mat(a) : nullptr;
     const M* B = bm ? mat(b) : nullptr;
     if (!A) { ta = other(a); if (!ta) return false; A = ta.get(); }
@@ -1034,7 +1034,7 @@ Value matrixComplex(Interp& I, const Value& re, const Value& im) {
 // ======================================================================= funkcje globalne
 namespace {
 
-std::shared_ptr<M> argM(Interp& I, const Args& a, size_t i, const char* fn) { return toM(I, a.pos.at(i), fn); }
+Ptr<M> argM(Interp& I, const Args& a, size_t i, const char* fn) { return toM(I, a.pos.at(i), fn); }
 void dims(Interp& I, const Args& a, const char* fn, int64_t& r, int64_t& c) {
     if (a.pos.empty()) I.raise("TypeError", std::string(fn) + "() wymaga wymiarów");
     std::string f = fn;
@@ -1163,14 +1163,14 @@ Value fNorm(Interp& I, Value, Args& a) {
     auto at = toM(I, mTranspose(I, V(m), a), "norm");
     auto ata = matmul(I, at.get(), m.get());
     std::vector<double> vals;
-    std::shared_ptr<M> vecs;
+    Ptr<M> vecs;
     eigSym(I, ata.get(), vals, vecs);
     return Value::flt(std::sqrt(std::max(0.0, vals.empty() ? 0.0 : vals.back())));
 }
 Value fEig(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "eig");
     std::vector<double> vals;
-    std::shared_ptr<M> vecs;
+    Ptr<M> vecs;
     eigSym(I, argM(I, a, 0, "eig").get(), vals, vecs);
     auto w = newM((int64_t)vals.size(), 1);
     w->d = vals;

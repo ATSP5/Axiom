@@ -115,7 +115,7 @@ fun(bool) kosztowna_walidacja(o: Osoba) { return o.wiek % 7 != 0; }
 
 # ---------- GPU ----------
 @cuda
-fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, C: buffer<f32>, n: i32) {
+fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, mut C: buffer<f32>, n: i32) {
     i = gpu.global_id(0);
     if i < n { C[i] = A[i] + B[i]; }
 }
@@ -126,7 +126,7 @@ extern "C" from "libm" {
 }
 
 # ---------- punkt wejścia ----------
-async fun(i32) main(args: list[str]) {
+async fun(i32) main(args: list[str]) needs ffi {
     dane = tensor.rand<f32>(N);
 
     A = tensor.rand<f32>(N).to(gpu);

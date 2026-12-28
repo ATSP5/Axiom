@@ -52,50 +52,50 @@ class Path {
     met with_name(nazwa: str) { return this.parent / nazwa; }
     met with_suffix(rozszerzenie: str) { return this.parent / (this.stem + rozszerzenie); }
     met joinpath(*czesci) { return Path(_p, *czesci); }
-    met(bool) exists() { return os.path.exists(_p); }
-    met(bool) is_file() { return os.path.isfile(_p); }
-    met(bool) is_dir() { return os.path.isdir(_p); }
+    met(bool) exists() needs fs { return os.path.exists(_p); }
+    met(bool) is_file() needs fs { return os.path.isfile(_p); }
+    met(bool) is_dir() needs fs { return os.path.isdir(_p); }
     met(bool) is_absolute() { return os.path.isabs(_p); }
     met resolve() { return Path(os.path.abspath(_p)); }
     met absolute() { return Path(os.path.abspath(_p)); }
-    met expanduser() { return Path(os.path.expanduser(_p)); }
-    met stat() { return os.stat(_p); }
+    met expanduser() needs env { return Path(os.path.expanduser(_p)); }
+    met stat() needs fs { return os.stat(_p); }
 
-    met(str) read_text(encoding: str = "utf-8") {
+    met(str) read_text(encoding: str = "utf-8") needs fs {
         with _otworz(_p, "r", encoding = encoding) as f { return f.read(); }
     }
-    met write_text(tekst: str, encoding: str = "utf-8") {
+    met write_text(tekst: str, encoding: str = "utf-8") needs fs {
         with _otworz(_p, "w", encoding = encoding) as f { f.write(tekst); }
         return len(tekst);
     }
-    met read_bytes() { with _otworz(_p, "rb") as f { return f.read(); } }
-    met write_bytes(dane) { with _otworz(_p, "wb") as f { f.write(dane); } return len(dane); }
-    met open(tryb: str = "r", encoding: str = "utf-8") {
+    met read_bytes() needs fs { with _otworz(_p, "rb") as f { return f.read(); } }
+    met write_bytes(dane) needs fs { with _otworz(_p, "wb") as f { f.write(dane); } return len(dane); }
+    met open(tryb: str = "r", encoding: str = "utf-8") needs fs {
         return _otworz(_p, tryb) if "b" in tryb else _otworz(_p, tryb, encoding = encoding);
     }
-    met mkdir(parents: bool = false, exist_ok: bool = false) {
+    met mkdir(parents: bool = false, exist_ok: bool = false) needs fs {
         if os.path.isdir(_p) {
             if exist_ok { return; }
             raise OSError(f"katalog już istnieje: '{_p}'");
         }
         if parents { os.makedirs(_p); } else { os.mkdir(_p); }
     }
-    met touch() { if not os.path.exists(_p) { this.write_text(""); } }
-    met unlink(missing_ok: bool = false) {
+    met touch() needs fs { if not os.path.exists(_p) { this.write_text(""); } }
+    met unlink(missing_ok: bool = false) needs fs {
         if not os.path.exists(_p) and missing_ok { return; }
         os.remove(_p);
     }
-    met rmdir() { os.rmdir(_p); }
-    met rmtree() { shutil.rmtree(_p); }
-    met rename(cel) { os.rename(_p, str(cel)); return Path(str(cel)); }
+    met rmdir() needs fs { os.rmdir(_p); }
+    met rmtree() needs fs { shutil.rmtree(_p); }
+    met rename(cel) needs fs { os.rename(_p, str(cel)); return Path(str(cel)); }
     ## Elementy katalogu (posortowane).
-    met iterdir() { return [this / n for n in sorted(os.listdir(_p))]; }
+    met iterdir() needs fs { return [this / n for n in sorted(os.listdir(_p))]; }
     ## Pliki pasujące do wzorca, np. `*.ax` albo `**/*.txt`.
-    met glob(wzorzec: str) { return [Path(w) for w in sorted(_glob.glob(_p + "/" + wzorzec, recursive = true))]; }
-    met rglob(wzorzec: str) { return this.glob("**/" + wzorzec); }
+    met glob(wzorzec: str) needs fs { return [Path(w) for w in sorted(_glob.glob(_p + "/" + wzorzec, recursive = true))]; }
+    met rglob(wzorzec: str) needs fs { return this.glob("**/" + wzorzec); }
 
-    fun cwd() { return Path(os.getcwd()); }
-    fun home() { return Path(os.path.expanduser("~")); }
+    fun cwd() needs fs { return Path(os.getcwd()); }
+    fun home() needs env { return Path(os.path.expanduser("~")); }
 }
 
 test "Path: składniki" {

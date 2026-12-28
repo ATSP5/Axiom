@@ -69,13 +69,15 @@ private:
     Node* parseSimple();
     Node* parseDecl();
     void parseParams(FuncDecl* fd, const char* close);
+    void parseNeeds(FuncDecl* fd);           // needs net, db
+    uint8_t lambdaNeeds() const { return funcs.empty() ? NEED_ALL : funcs.back()->needs; }
     void skipTypeParams();
     void parseTypeParams(std::vector<int>& names, std::vector<TypeNode*>& constraints);
     TypeNode* parseConstraint();                                                   // A + B
     void parseWhere(std::vector<int>& names, std::vector<TypeNode*>& constraints); // where T: A, U: B
     Node* parseMember();                                                           // modyfikatory w ciele klasy
     Node* parseProp(const Token& tk);                                              // prop x: T { get ... set ... }
-    Node* makeAccessor(const Token& tk, const std::string& name, TypeNode* type, bool setter);
+    Node* makeAccessor(const Token& tk, const std::string& name, TypeNode* type, bool setter, const FuncDecl* needs);
     Node* parseShortLambda();                                                      // x => ..., (a, b) => ...
     bool shortLambdaAhead() const;
 

@@ -8,7 +8,7 @@
 
 namespace ax {
 
-static const char kAstMagic[8] = {'\x7f', 'A', 'X', 'A', 'S', 'T', '3', '\n'};
+static const char kAstMagic[8] = {'\x7f', 'A', 'X', 'A', 'S', 'T', '4', '\n'};
 
 bool isCompiledAst(const std::string& s) { return s.size() >= 8 && std::memcmp(s.data(), kAstMagic, 8) == 0; }
 
@@ -98,13 +98,14 @@ struct Writer {
             name(p.name);
             type(p.type);
             node(p.deflt);
-            u((uint64_t)p.kind | (p.kwOnly ? 4 : 0) | (p.posOnly ? 8 : 0));
+            u((uint64_t)p.kind | (p.kwOnly ? 4 : 0) | (p.posOnly ? 8 : 0) | ((uint64_t)p.mode << 4));
         }
         type(d->ret);
         node(d->body);
         u((d->exprBody ? 1 : 0) | (d->isAsync ? 2 : 0) | (d->hasYield ? 4 : 0) | (d->noBody ? 8 : 0) | (d->isExtern ? 16 : 0) |
           (d->isMethod ? 32 : 0) | (d->isCtor ? 64 : 0));
         s(d->externLib);
+        u(d->needs);
         u((uint64_t)d->access);
         u(d->typeParams.size());
         for (int t : d->typeParams) name(t);
@@ -192,7 +193,7 @@ struct Reader {
         uint64_t fl = u();
         if (fl == 0) return nullptr;
         uint64_t k = u();
-        if (k > (uint64_t)NK::PMap) bad();
+        if (k > (uint64_t)NK::Last_) bad();
         int line = (int)u(), col = (int)u();
         Node* n = new Node((NK)k, line, col);
         if (fl & (1u << 16)) n->op = (int)i();
@@ -233,6 +234,7 @@ struct Reader {
             pr.kind = (ParamKind)(k & 3);
             pr.kwOnly = (k & 4) != 0;
             pr.posOnly = (k & 8) != 0;
+            pr.mode = (ParamMode)((k >> 4) & 3);
             d2->params.push_back(pr);
         }
         d2->ret = type();
@@ -241,6 +243,7 @@ struct Reader {
         d2->exprBody = fl & 1; d2->isAsync = fl & 2; d2->hasYield = fl & 4; d2->noBody = fl & 8;
         d2->isExtern = fl & 16; d2->isMethod = fl & 32; d2->isCtor = fl & 64;
         d2->externLib = s();
+        d2->needs = (uint8_t)u();
         d2->access = (int)u();
         n = count();
         for (size_t x = 0; x < n; x++) d2->typeParams.push_back(name());

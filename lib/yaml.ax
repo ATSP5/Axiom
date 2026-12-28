@@ -326,7 +326,7 @@ fun(str) _skalar_tekst(v) {
 }
 fun _pusty_zbior(v) { return (isinstance(v, dict) and len(v) == 0) or (isinstance(v, (list, tuple)) and len(v) == 0); }
 
-fun _zrzut(v, wc: int, linie: list, sort_keys: bool) {
+fun _zrzut(v, wc: int, mut linie: list, sort_keys: bool) {
     ind = " " * wc;
     if isinstance(v, dict) {
         klucze = sorted(v.keys(), key = k => str(k)) if sort_keys else list(v.keys());

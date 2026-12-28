@@ -36,7 +36,7 @@ class ConfigParser {
         }
     }
     ## Wczytuje plik (albo listę plików); brakujące pliki są pomijane. Zwraca listę wczytanych.
-    met read(sciezki, encoding: str = "utf-8") {
+    met read(sciezki, encoding: str = "utf-8") needs fs {
         if isinstance(sciezki, str) { sciezki = [sciezki]; }
         wczytane = [];
         for s in sciezki {
@@ -109,7 +109,7 @@ class ConfigParser {
         return "\n".join(linie);
     }
     ## Zapis do pliku (ścieżka albo otwarty plik).
-    met write(cel) {
+    met write(cel) needs fs {
         if isinstance(cel, str) { with open(cel, "w") as f { f.write(this.to_string()); } }
         else { cel.write(this.to_string()); }
     }

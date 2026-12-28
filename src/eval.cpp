@@ -1,23 +1,297 @@
 // Axiom — obliczanie wyrażeń.
-#include "interp.h"
+#include "fast.h"
 #include <cmath>
 
 namespace ax {
 
-static void compLoop(Interp& I, Node* comp, size_t idx, const EnvRef& env, const std::function<void(const EnvRef&)>& emit) {
+template <class F> static void compLoop(Interp& I, Node* comp, size_t idx, const EnvRef& env, const F& emit) {
     if (idx == comp->list.size()) { emit(env); return; }
     Node* cf = comp->list[idx];
     Value it = I.eval(cf->b, env);
-    I.iterate(it, [&](const Value& item) -> bool {
-        EnvRef e = newEnv(env);
-        I.assignTarget(cf->a, item, e, true);
-        for (Node* cond : cf->list) if (!I.truthy(I.eval(cond, e))) return true;
-        compLoop(I, comp, idx + 1, e, emit);
+    EnvRef e;
+    auto body = [&](const Value& item) -> bool {
+        if (!e || e->rc != 1) e = newEnv(env);      // zasięg przechwycony przez lambdę: następny obieg dostaje nowy
+        if (cf->a->k == NK::Name) e->add(cf->a->name, item);
+        else I.assignTarget(cf->a, item, e, true);
+        bool ok = true;
+        for (Node* cond : cf->list) if (!I.truthy(I.eval(cond, e))) { ok = false; break; }
+        if (ok) compLoop(I, comp, idx + 1, e, emit);
+        if (e->rc == 1) e->clearVars();
         return true;
-    });
+    };
+    if (isKind(it, Kind::Range)) {
+        auto* r = as<RangeObj>(it);
+        for (int64_t i = 0, n = r->length(); i < n; i++) body(Value::integer(r->start + i * r->step));
+        return;
+    }
+    I.iterate(it, body);
+}
+
+// Stałe (liczby, teksty) mają gotową wartość zapisaną w węźle drzewa.
+static const Value* makeConst(Node* e) {
+    Value* v = new Value();
+    switch (e->k) {
+        case NK::Int: *v = Value::integer(e->ival); break;
+        case NK::Float: *v = Value::flt(e->fval); break;
+        case NK::Str: *v = mkStr(e->s); break;
+        default: break;
+    }
+    e->cval = v;
+    return v;
+}
+
+const Value* peekName(Interp& I, Node* e, Env* env) {
+    const int name = e->name;
+    static const int thisId = intern("this");
+    for (Env* x = env; x; x = x->parent.get()) {
+        if (Var* v = x->find(name, e->hint)) {
+            if (x->classBody && !x->classBody->staticNames.empty()) return nullptr;
+            return &v->v;
+        }
+        if (x->boundary && x->fn && x->fn->isMethod) {
+            Var* tv = x->find(thisId);
+            if (!tv || !isKind(tv->v, Kind::Instance)) continue;
+            auto* inst = as<InstanceObj>(tv->v);
+            if (inst->cls->builtinBase) return nullptr;
+            if (Value* f = inst->field(name)) return inst->cls->anyAccess && !I.accessOk(inst->cls, name, x->ownerClass) ? nullptr : f;
+            if (inst->cls->lookup(name)) return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+const Value* peekItem(Interp& I, Node* e, const EnvRef& env) {
+    if (e->list.size() != 1) return nullptr;
+    const Value* o = peek(I, e->a, env);
+    if (!o || !o->isObj()) return nullptr;
+    const std::vector<Value>* items;
+    if (o->o->kind == Kind::List) items = &as<ListObj>(*o)->items;
+    else if (o->o->kind == Kind::Tuple) items = &as<TupleObj>(*o)->items;
+    else return nullptr;
+    const Value* k = peek(I, e->list[0], env);
+    if (!k || !k->isInt()) return nullptr;
+    int64_t i = k->i < 0 ? k->i + (int64_t)items->size() : k->i;
+    return i >= 0 && i < (int64_t)items->size() ? &(*items)[(size_t)i] : nullptr;
+}
+
+const Value* peekField(Interp& I, Node* e, const EnvRef& env) {
+    const Value* o = peek(I, e->a, env);
+    if (!o || !isKind(*o, Kind::Instance)) return nullptr;
+    auto* inst = as<InstanceObj>(*o);
+    if (inst->cls->anyAccess && !I.accessOk(inst->cls, e->name, I.currentClass())) return nullptr;
+    return inst->field(e->name);
+}
+
+TypeCode typeCodeOf(TypeNode* t) {
+    TypeCode c = TC_SLOW;
+    if (t->alts.empty() && !t->optional && t->args.empty()) {
+        const std::string& n = t->name;
+        if (n == "int" || n == "i64" || n == "isize" || n == "i128") c = TC_INT;
+        else if (n == "f64" || n == "float") c = TC_F64;
+        else if (n == "bool") c = TC_BOOL;
+        else if (n == "str" || n == "char") c = TC_STR;
+        else if (n == "dyn" || n == "any" || n == "Any" || n == "object") c = TC_ANY;
+        else {
+            // nazwy, którym checkType nadaje znaczenie wbudowane
+            static const std::unordered_set<std::string> special = {
+                "i8", "i16", "i32", "u8", "u16", "u32", "u64", "usize", "u128", "f16", "bf16", "f32", "complex", "complex64",
+                "complex128", "c64", "c128", "none", "?", "never", "list", "List", "set", "Set", "dict", "Dict", "tuple", "Tuple",
+                "range", "fn", "Task", "Query", "Iterable", "Queryable", "bytes", "tensor", "buffer", "vec", "ptr", "cstr",
+                "Mutex", "Atomic", "Channel"};
+            if (!n.empty() && !special.count(n) && !(n[0] >= '0' && n[0] <= '9')) {
+                t->id = intern(n.substr(n.rfind('.') == std::string::npos ? 0 : n.rfind('.') + 1));
+                c = TC_NAMED;
+            }
+        }
+    }
+    t->code = c;
+    return c;
+}
+
+bool computeSimple(FuncDecl* d) {
+    bool ok = !d->noBody && !d->hasYield && !d->isAsync && d->typeParams.empty() && !d->isExtern && d->body;
+    std::unordered_set<int> seen;
+    for (auto& p : d->params)
+        if (p.kind != ParamKind::Normal || p.kwOnly || !seen.insert(p.name).second) ok = false;
+    d->simple = ok ? 1 : 0;
+    return ok;
+}
+
+bool computePlainArgs(Node* call) {
+    bool ok = true;
+    for (Node* a : call->list) if (a->k != NK::ArgPos) ok = false;
+    call->mark = ok ? 1 : 2;
+    return ok;
+}
+
+static bool containsWalrus(Node* n) {
+    if (!n) return false;
+    if (n->k == NK::Walrus) return true;
+    for (Node* c : {n->a, n->b, n->c, n->d}) if (containsWalrus(c)) return true;
+    for (Node* c : n->list) if (containsWalrus(c)) return true;
+    for (Node* c : n->list2) if (containsWalrus(c)) return true;
+    return false;
+}
+ScopeMode computeScope(Node* blk) {
+    ScopeMode m = SM_NONE;
+    for (Node* s : blk->list) {
+        switch (s->k) {
+            case NK::ExprStmt: case NK::Return: case NK::Break: case NK::Continue: case NK::Pass: case NK::Raise:
+            case NK::If: case NK::While: case NK::For: break;
+            case NK::Assign:
+                if (s->list.size() != 1) { m = SM_ALWAYS; break; }
+                if (s->list[0]->k == NK::Name) { if (m == SM_NONE) m = SM_CHECK; }
+                else if (s->list[0]->k != NK::Attr && s->list[0]->k != NK::Index) m = SM_ALWAYS;
+                break;
+            case NK::AugAssign:
+                if (s->a->k == NK::Name) { if (m == SM_NONE) m = SM_CHECK; }
+                else if (s->a->k != NK::Attr && s->a->k != NK::Index) m = SM_ALWAYS;
+                break;
+            default: m = SM_ALWAYS; break;      // deklaracje, importy, with, try, match...
+        }
+    }
+    if (m != SM_ALWAYS && containsWalrus(blk)) m = SM_ALWAYS;
+    blk->scope = m;
+    return m;
+}
+
+static bool containsDefer(Node* n) {
+    if (!n) return false;
+    if (n->k == NK::Defer) return true;
+    for (Node* c : {n->a, n->b, n->c, n->d}) if (containsDefer(c)) return true;
+    for (Node* c : n->list) if (containsDefer(c)) return true;
+    for (Node* c : n->list2) if (containsDefer(c)) return true;
+    return false;
+}
+bool computeHasDefer(Node* blk) {
+    bool d = containsDefer(blk);
+    blk->mark = d ? 2 : 1;
+    return d;
+}
+
+AX_NOINLINE static void warnXor(Interp& I) {
+    I.warn("'^' to w Axiom potęga, nie XOR (literał szesnastkowy / binarny sugeruje operację bitową) — XOR: 'a xor b'");
+}
+
+// Małe osobne funkcje zamiast jednej dużej: krótsze ramki stosu przy głęboko zagnieżdżonych wyrażeniach.
+AX_NOINLINE Value Interp::evalBinary(Node* e, const EnvRef& env) {
+    Value ta, tb, r;
+    const Value* a = peek(*this, e->a, env);
+    if (!a) { ta = eval(e->a, env); a = &ta; }
+    const Value* b = peek(*this, e->b, env);
+    if (!b) {
+        if (a != &ta) { ta = *a; a = &ta; }      // obliczenie b może zmienić zmienną
+        tb = eval(e->b, env);
+        b = &tb;
+    }
+    if (!e->flag2 && arithFast(e->op, *a, *b, r)) return r;
+    curLine = e->line;
+    if (a != &ta) ta = *a;
+    if (b != &tb) tb = *b;
+    if (e->flag2 && ta.isInt() && tb.isInt()) warnXor(*this);
+    return binop(e->op, ta, tb);
+}
+
+AX_NOINLINE Value Interp::evalCompare(Node* e, const EnvRef& env) {
+    if (e->names.size() != 1) return evalSlow(e, env);
+    // pojedyncze porównanie: wynik binop (dla macierzy: maska logiczna)
+    Value ta, tb, r;
+    const Value* a = peek(*this, e->list[0], env);
+    if (!a) { ta = eval(e->list[0], env); a = &ta; }
+    const Value* b = peek(*this, e->list[1], env);
+    if (!b) {
+        if (a != &ta) { ta = *a; a = &ta; }
+        tb = eval(e->list[1], env);
+        b = &tb;
+    }
+    if (arithFast(e->names[0], *a, *b, r)) return r;
+    curLine = e->line;
+    if (a != &ta) ta = *a;
+    if (b != &tb) tb = *b;
+    r = binop(e->names[0], ta, tb);
+    return r.isBool() || isKind(r, Kind::Matrix) ? r : Value::boolean(truthy(r));
+}
+
+AX_NOINLINE Value Interp::evalAttr(Node* e, const EnvRef& env) {
+    if (const Value* v = peekField(*this, e, env)) return *v;
+    Value t;
+    const Value* o = peek(*this, e->a, env);
+    if (!o) { t = eval(e->a, env); o = &t; }
+    if (isKind(*o, Kind::Instance)) {
+        auto* inst = as<InstanceObj>(*o);
+        if (!inst->cls->anyAccess) if (Value* f = inst->field(e->name)) return *f;
+    }
+    if (e->flag && o->isNone()) return Value();
+    if (o != &t) t = *o;
+    curLine = e->line;
+    return getAttr(t, e->name);
+}
+
+AX_NOINLINE Value Interp::evalIndex(Node* e, const EnvRef& env) {
+    if (const Value* v = peekItem(*this, e, env)) return *v;
+    if (e->list.size() != 1 || e->list[0]->k == NK::Slice) return evalSlow(e, env);
+    Value to, tk;
+    const Value* o = peek(*this, e->a, env);
+    if (!o) { to = eval(e->a, env); o = &to; }
+    const Value* k = peek(*this, e->list[0], env);
+    if (!k) {
+        if (o != &to) { to = *o; o = &to; }
+        tk = eval(e->list[0], env);
+        k = &tk;
+    }
+    if (k->isInt() && o->isObj()) {
+        const std::vector<Value>* items = o->o->kind == Kind::List ? &as<ListObj>(*o)->items
+                                        : o->o->kind == Kind::Tuple ? &as<TupleObj>(*o)->items : nullptr;
+        if (items) {
+            int64_t i = k->i < 0 ? k->i + (int64_t)items->size() : k->i;
+            if (i >= 0 && i < (int64_t)items->size()) return (*items)[(size_t)i];
+        }
+    }
+    if (o != &to) to = *o;
+    if (k != &tk) tk = *k;
+    curLine = e->line;
+    return getItem(to, tk);
+}
+
+AX_NOINLINE Value Interp::evalLogic(Node* e, const EnvRef& env) {
+    if (e->k == NK::Not) return Value::boolean(!truthy(eval(e->a, env)));
+    if (e->k == NK::Unary) {
+        Value v = eval(e->a, env);
+        if (e->op == OP_NEG) {
+            if (v.isFloat()) return Value::flt(-v.f);
+            if (v.isInt() && v.i != INT64_MIN) return Value::integer(-v.i);
+        }
+        curLine = e->line;
+        return unop(e->op, v);
+    }
+    Value a = eval(e->a, env);
+    if (truthy(a) == (e->k == NK::Or)) return a;
+    return eval(e->b, env);
 }
 
 Value Interp::eval(Node* e, const EnvRef& env) {
+    switch (e->k) {
+        case NK::Int: case NK::Float: case NK::Str:
+            if (e->cval) return *static_cast<const Value*>(e->cval);
+            if (e->k == NK::Str ? !e->flag : e->s.empty()) return *makeConst(e);
+            return evalSlow(e, env);
+        case NK::None: return Value();
+        case NK::True: return Value::boolean(true);
+        case NK::False: return Value::boolean(false);
+        case NK::Name:
+            if (const Value* v = peek(*this, e, env)) return *v;
+            return lookup(e->name, env, e);
+        case NK::Binary: return evalBinary(e, env);
+        case NK::Compare: return evalCompare(e, env);
+        case NK::Attr: return evalAttr(e, env);
+        case NK::Index: return evalIndex(e, env);
+        case NK::Call: return evalCall(e, env);
+        case NK::And: case NK::Or: case NK::Not: case NK::Unary: return evalLogic(e, env);
+        default: return evalSlow(e, env);
+    }
+}
+
+AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
     switch (e->k) {
         case NK::Int:
             if (e->s.size() > 4 && e->s.compare(0, 4, "big:") == 0) return parseBigInt(e->s.substr(4), e->op ? e->op : 10);
@@ -42,10 +316,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             curLine = e->line;
             return matrixLiteral(*this, rows);
         }
-        case NK::None: case NK::Ellipsis: return Value();
-        case NK::True: return Value::boolean(true);
-        case NK::False: return Value::boolean(false);
-        case NK::Name: return lookup(e->name, env, e);
+        case NK::Ellipsis: return Value();
         case NK::GenericInst: return specialize(eval(e->a, env), e->type->args, env);   // Box<int>, List<str>, f<T>
         case NK::FStr: {
             std::string out;
@@ -59,7 +330,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return mkStr(out);
         }
         case NK::Tuple: {
-            auto t = std::make_shared<TupleObj>();
+            auto t = makeObj<TupleObj>();
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { auto v = toVector(eval(x->a, env)); t->items.insert(t->items.end(), v.begin(), v.end()); }
                 else t->items.push_back(eval(x, env));
@@ -68,7 +339,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return Value::obj(t);
         }
         case NK::List: {
-            auto l = std::make_shared<ListObj>();
+            auto l = makeObj<ListObj>();
             l->items.reserve(e->list.size());
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { auto v = toVector(eval(x->a, env)); l->items.insert(l->items.end(), v.begin(), v.end()); }
@@ -77,7 +348,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return Value::obj(l);
         }
         case NK::Dict: {
-            auto d = std::make_shared<DictObj>();
+            auto d = makeObj<DictObj>();
             for (size_t i = 0; i < e->list.size(); i++) {
                 if (!e->list[i]) {
                     Value src = eval(e->list2[i], env);
@@ -92,7 +363,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return Value::obj(d);
         }
         case NK::Set: {
-            auto s = std::make_shared<SetObj>();
+            auto s = makeObj<SetObj>();
             for (Node* x : e->list) {
                 if (x->k == NK::Starred) { for (auto& v : toVector(eval(x->a, env))) { hashValue(v); s->d.set(v, Value()); } }
                 else { Value v = eval(x, env); hashValue(v); s->d.set(v, Value()); }
@@ -100,45 +371,34 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return Value::obj(s);
         }
         case NK::ListComp: case NK::GenComp: {
-            auto l = std::make_shared<ListObj>();
+            auto l = makeObj<ListObj>();
             compLoop(*this, e, 0, env, [&](const EnvRef& ce) { l->items.push_back(eval(e->a, ce)); });
             return Value::obj(l);
         }
         case NK::SetComp: {
-            auto s = std::make_shared<SetObj>();
+            auto s = makeObj<SetObj>();
             compLoop(*this, e, 0, env, [&](const EnvRef& ce) { Value v = eval(e->a, ce); hashValue(v); s->d.set(v, Value()); });
             return Value::obj(s);
         }
         case NK::DictComp: {
-            auto d = std::make_shared<DictObj>();
+            auto d = makeObj<DictObj>();
             compLoop(*this, e, 0, env, [&](const EnvRef& ce) { Value k = eval(e->a, ce); hashValue(k); d->set(k, eval(e->b, ce)); });
             return Value::obj(d);
         }
-        case NK::Attr: {
-            Value obj = eval(e->a, env);
-            if (e->flag && obj.isNone()) return Value();
-            curLine = e->line;
-            return getAttr(obj, e->name);
-        }
         case NK::Index: {
             Value obj = eval(e->a, env);
-            if (e->list.size() == 1) {
+            if (e->list.size() == 1) {      // wycinek (zwykły indeks obsługuje eval)
                 Node* k = e->list[0];
-                if (k->k == NK::Slice) {
-                    Value lo = k->a ? eval(k->a, env) : Value();
-                    Value hi = k->b ? eval(k->b, env) : Value();
-                    Value st = k->c ? eval(k->c, env) : Value();
-                    curLine = e->line;
-                    return getSlice(obj, lo, hi, st);
-                }
-                Value key = eval(k, env);
+                Value lo = k->a ? eval(k->a, env) : Value();
+                Value hi = k->b ? eval(k->b, env) : Value();
+                Value st = k->c ? eval(k->c, env) : Value();
                 curLine = e->line;
-                return getItem(obj, key);
+                return getSlice(obj, lo, hi, st);
             }
             std::vector<Value> keys;
             for (Node* k : e->list) {
                 if (k->k == NK::Slice) {   // A[0:2, :] — wycinek jako wartość (macierze)
-                    auto sl = std::make_shared<SliceObj>();
+                    auto sl = makeObj<SliceObj>();
                     if (k->a) sl->lo = eval(k->a, env);
                     if (k->b) sl->hi = eval(k->b, env);
                     if (k->c) sl->step = eval(k->c, env);
@@ -150,28 +410,8 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             curLine = e->line;
             return getItem(obj, mkTuple(keys));
         }
-        case NK::Call: return evalCall(e, env);
-        case NK::Unary: {
-            Value v = eval(e->a, env);
-            curLine = e->line;
-            return unop(e->op, v);
-        }
-        case NK::Binary: {
-            Value a = eval(e->a, env);
-            Value b = eval(e->b, env);
-            curLine = e->line;
-            if (e->flag2 && a.isInt() && b.isInt())
-                warn("'^' to w Axiom potęga, nie XOR (literał szesnastkowy / binarny sugeruje operację bitową) — XOR: 'a xor b'");
-            return binop(e->op, a, b);
-        }
-        case NK::Compare: {
+        case NK::Compare: {               // łańcuch a < b < c
             Value left = eval(e->list[0], env);
-            if (e->names.size() == 1) {   // pojedyncze porównanie: wynik binop (dla macierzy: maska logiczna)
-                Value right = eval(e->list[1], env);
-                curLine = e->line;
-                Value r = binop(e->names[0], left, right);
-                return r.isBool() || isKind(r, Kind::Matrix) ? r : Value::boolean(truthy(r));
-            }
             for (size_t i = 0; i < e->names.size(); i++) {
                 Value right = eval(e->list[i + 1], env);
                 curLine = e->line;
@@ -180,12 +420,9 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             }
             return Value::boolean(true);
         }
-        case NK::And: { Value a = eval(e->a, env); return truthy(a) ? eval(e->b, env) : a; }
-        case NK::Or: { Value a = eval(e->a, env); return truthy(a) ? a : eval(e->b, env); }
-        case NK::Not: return Value::boolean(!truthy(eval(e->a, env)));
         case NK::Coalesce: { Value a = eval(e->a, env); return a.isNone() ? eval(e->b, env) : a; }
         case NK::Ternary: return truthy(eval(e->b, env)) ? eval(e->a, env) : eval(e->c, env);
-        case NK::Lambda: return Value::obj(std::make_shared<FunctionObj>(e->fn, env));
+        case NK::Lambda: return Value::obj(makeObj<FunctionObj>(e->fn, env));
         case NK::IfExpr: {
             for (size_t i = 0; i < e->list.size(); i++) if (truthy(eval(e->list[i], env))) return blockValue(e->list2[i], env);
             return blockValue(e->c, env);
@@ -231,7 +468,7 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             int64_t lo = toI(a), hi = toI(b), step = toI(st);
             if (step == 0) raise("ValueError", "krok zakresu nie może być zerem");
             if (e->flag) hi += step > 0 ? 1 : -1;
-            return Value::obj(std::make_shared<RangeObj>(lo, hi, step));
+            return Value::obj(makeObj<RangeObj>(lo, hi, step));
         }
         case NK::Await: {
             Value v = eval(e->a, env);
@@ -266,6 +503,15 @@ Value Interp::eval(Node* e, const EnvRef& env) {
             return emit(e->a ? eval(e->a, env) : Value());
         }
         case NK::Query: return evalQueryExpr(e, env);
+        case NK::Move: {               // zmienna oddaje wartość; dalsze użycie wyklucza kontrola własności
+            for (Env* x = env.get(); x; x = x->parent.get())
+                if (Var* v = x->find(e->a->name)) {
+                    Value out = std::move(v->v);
+                    v->v = Value();
+                    return out;
+                }
+            return eval(e->a, env);
+        }
         case NK::Starred: raise("SyntaxError", "wyrażenie '*' w niedozwolonym miejscu");
         default:
             curLine = e->line;

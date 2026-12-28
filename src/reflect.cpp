@@ -32,7 +32,7 @@ std::string typeText(TypeNode* t) {
 }
 
 Value named(std::initializer_list<std::pair<const char*, Value>> items) {
-    auto t = std::make_shared<TupleObj>();
+    auto t = makeObj<TupleObj>();
     for (auto& [n, v] : items) { t->items.push_back(v); t->names.push_back(intern(n)); }
     return Value::obj(t);
 }
@@ -82,19 +82,20 @@ Value paramsOf(Interp& I, FunctionObj* f, bool skipThis) {
         if (skipThis && i == 0 && d->isMethod) continue;
         const char* kind = p.kind == ParamKind::Star ? "*args" : p.kind == ParamKind::DStar ? "**kwargs" : p.kwOnly ? "keyword" : "positional";
         ps.push_back(named({{"name", mkStr(nameOf(p.name))}, {"type", mkStr(typeText(p.type))}, {"default", evalDefault(I, p.deflt, f->closure)},
-                            {"has_default", Value::boolean(p.deflt != nullptr)}, {"kind", mkStr(kind)}}));
+                            {"has_default", Value::boolean(p.deflt != nullptr)}, {"kind", mkStr(kind)},
+                            {"mode", mkStr(p.mode == ParamMode::Mut ? "mut" : p.mode == ParamMode::Move ? "move" : "")}}));
     }
     return mkList(ps);
 }
 
-// reflect.signature(f) -> (name, params, returns, is_async, is_method, type_params, text)
+// reflect.signature(f) -> (name, params, returns, is_async, is_method, type_params, text, needs)
 Value rSignature(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "signature");
     FunctionObj* f = funcOf(a.pos[0]);
     if (!f) {
         if (isKind(a.pos[0], Kind::Builtin))
             return named({{"name", mkStr(as<BuiltinObj>(a.pos[0])->name)}, {"params", mkList()}, {"returns", mkStr("")}, {"is_async", Value::boolean(false)},
-                          {"is_method", Value::boolean(false)}, {"type_params", mkList()}, {"text", mkStr(as<BuiltinObj>(a.pos[0])->name + "(...)")}});
+                          {"is_method", Value::boolean(false)}, {"type_params", mkList()}, {"text", mkStr(as<BuiltinObj>(a.pos[0])->name + "(...)")}, {"needs", mkList()}});
         I.raise("TypeError", "reflect.signature(): oczekiwano funkcji albo metody, nie '" + I.typeName(a.pos[0]) + "'");
     }
     FuncDecl* d = f->decl;
@@ -106,6 +107,7 @@ Value rSignature(Interp& I, Value, Args& a) {
         if (!first) text += ", ";
         first = false;
         std::string kind = as<StrObj>(t->items[4])->s;
+        if (const std::string& mode = as<StrObj>(t->items[5])->s; !mode.empty()) text += mode + " ";
         text += (kind == "*args" ? "*" : kind == "**kwargs" ? "**" : "") + as<StrObj>(t->items[0])->s;
         if (!as<StrObj>(t->items[1])->s.empty()) text += ": " + as<StrObj>(t->items[1])->s;
         if (I.truthy(t->items[3])) text += " = " + I.repr(t->items[2]);
@@ -113,10 +115,13 @@ Value rSignature(Interp& I, Value, Args& a) {
     text += ")";
     std::string ret = typeText(d->ret);
     if (!ret.empty()) text += " -> " + ret;
+    std::vector<Value> needs;
+    for (int bit = 0; bit < 6; bit++) if (d->needs != NEED_ALL && (d->needs >> bit & 1)) needs.push_back(mkStr(needNames((uint8_t)(1 << bit))));
+    if (!needs.empty()) text += " needs " + needNames(d->needs);
     std::vector<Value> tps;
     for (int tp : d->typeParams) tps.push_back(mkStr(nameOf(tp)));
     return named({{"name", mkStr(d->name)}, {"params", params}, {"returns", mkStr(ret)}, {"is_async", Value::boolean(d->isAsync)},
-                  {"is_method", Value::boolean(d->isMethod)}, {"type_params", mkList(tps)}, {"text", mkStr(text)}});
+                  {"is_method", Value::boolean(d->isMethod)}, {"type_params", mkList(tps)}, {"text", mkStr(text)}, {"needs", mkList(needs)}});
 }
 
 // reflect.methods(klasa | obiekt, special = false) -> posortowane nazwy metod (z klasami bazowymi)

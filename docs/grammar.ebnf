@@ -76,10 +76,10 @@ decorator      = "@" , dotted_name , [ "(" , [ arg_list ] , ")" ] ;
 func_def       = { decorator } , [ "pub" ] , [ "unsafe" ] , [ "async" ] ,
                  ( ( "fun" | "met" ) , [ "(" , type , ")" ] , IDENT , [ type_params ]
                  | "con" ) ,
-                 "(" , [ param_list ] , ")" , [ where_clause ] ,
+                 "(" , [ param_list ] , ")" , [ where_clause ] , [ needs_clause ] ,
                  ( block | (* w interfejsie / extern *) ";" ) ;
 param_list     = param , { "," , param } , [ "," ] ;
-param          = IDENT , [ ":" , type ] , [ "=" , expr ]
+param          = [ "mut" | "move" ] , IDENT , [ ":" , type ] , [ "=" , expr ]   (* mut: zmienia, move: przejmuje *)
                | "*" , [ IDENT , [ ":" , type ] ]
                | "**" , IDENT , [ ":" , type ]
                | "/" ;
@@ -88,6 +88,9 @@ type_params    = "<" , type_param , { "," , type_param } , ">"     (* class Box<
 type_param     = IDENT , [ ":" , constraint ] ;
 constraint     = type , { "+" , type } ;                          (* T: A + B *)
 where_clause   = "where" , IDENT , ":" , constraint , { "," , IDENT , ":" , constraint } ;
+
+needs_clause   = "needs" , need , { "," , need } ;                 (* także: prop x: T needs fs { ... } *)
+need           = "net" | "db" | "fs" | "proc" | "env" | "ffi" ;
 
 class_def      = { decorator } , "class" , IDENT , [ type_params ] ,
                  [ "(" , [ arg_list ] , ")" ] , [ where_clause ] , class_body ;
@@ -102,7 +105,9 @@ prop_def       = "prop" , IDENT , [ ":" , type ] ,
                  | "{" , { accessor } , "}" , [ "=" , expr , ";" ] ) ;          (* = tylko dla { get; set; } *)
 accessor       = [ "private" | "protected" ] , ( "get" | "set" ) , ( ";" | block | "=>" , expr , ";" ) ;
 
-test_block     = "test" , STRING , block ;                        (* uruchamiany przez axiom test *)
+test_block     = "test" , STRING , [ "(" , [ test_data , { "," , test_data } ] , ")" , [ "where" , expr ] ] , block ;
+                                                                   (* uruchamiany przez axiom test *)
+test_data      = IDENT , ( ":" , type , [ "in" , expr ] | "in" , expr ) ;   (* dane losowe: test własności *)
 
 enum_def       = "enum" , IDENT , [ type_params ] , "{" ,
                  [ variant , { [ "," ] , variant } , [ "," ] ] , { func_def } , "}" ;
@@ -150,7 +155,7 @@ shift          = range_expr , { ( "<<" | ">>" ) , range_expr } ;
 range_expr     = arith , [ "to" , arith , [ "step" , arith ] ] ;   (* 1 to 10: domknięty; to, step: słowa kontekstowe *)
 arith          = term , { ( "+" | "-" ) , term } ;
 term           = unary , { ( "*" | "@" | "/" | "//" | "%" ) , unary } ;
-unary          = ( "+" | "-" | "~" ) , unary | power ;
+unary          = ( "+" | "-" | "~" ) , unary | "move" , IDENT | power ;
 power          = await_expr , [ ( "^" | "**" ) , unary ] ;          (* potęga, prawostronnie łączna *)
 await_expr     = [ "await" ] , postfix | "spawn" , postfix ;
 postfix        = atom , { call | index | attr | type_args_expr } ;

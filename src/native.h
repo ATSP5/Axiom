@@ -5,7 +5,7 @@
 namespace ax::nat {
 
 inline Value module(const std::string& name, std::vector<std::pair<const char*, Value>> items) {
-    auto m = std::make_shared<ModuleObj>(name);
+    auto m = makeObj<ModuleObj>(name);
     for (auto& p : items) m->natives[intern(p.first)] = p.second;
     return Value::obj(m);
 }
@@ -22,7 +22,7 @@ inline Value argOrKw(const Args& a, size_t i, const char* name, Value d = Value(
 
 inline ClassObj* nativeClass(Interp& I, const char* name, NativeFn ctor, std::initializer_list<std::pair<const char*, NativeFn>> methods,
                              const char* base = "object") {
-    auto c = std::make_shared<ClassObj>(name);
+    auto c = makeObj<ClassObj>(name);
     c->flavor = ClassFlavor::Class;
     c->ctor = ctor;
     c->mro.push_back(c.get());
@@ -39,7 +39,7 @@ inline Ref refOf(Interp& I, ClassObj* c) {
 }
 inline Value classVal(Interp& I, ClassObj* c) { return Value::obj(refOf(I, c)); }
 inline Value newInst(Interp& I, ClassObj* c) {
-    auto i = std::make_shared<InstanceObj>(c, refOf(I, c));
+    auto i = makeObj<InstanceObj>(c, refOf(I, c));
     i->fields.reserve(24);   // wskaźniki do pól natywnych pozostają ważne
     return Value::obj(i);
 }
@@ -56,7 +56,7 @@ inline const std::string& dataOf(Interp& I, const Value& v, const char* fnName) 
     I.raise("TypeError", std::string(fnName) + "(): oczekiwano bytes lub str, nie '" + I.typeName(v) + "'");
 }
 inline Value mkSet(Interp&, const std::vector<Value>& items = {}) {
-    auto s = std::make_shared<SetObj>();
+    auto s = makeObj<SetObj>();
     for (auto& v : items) s->d.set(v, Value());
     return Value::obj(s);
 }

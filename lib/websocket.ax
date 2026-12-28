@@ -200,7 +200,7 @@ fun _adres(url: str) {
 }
 
 ## Łączy się z serwerem WebSocket: connect("ws://host:port/sciezka", timeout, headers).
-fun connect(url: str, timeout = 10, headers = none) {
+fun connect(url: str, timeout = 10, headers = none) needs net {
     (host, port, sciezka) = _adres(url);
     sock = socket.create_connection((host, port), timeout);
     ws = WebSocket(sock, true);
@@ -265,7 +265,7 @@ fun _obsluz(sock, adres, obsluga) {
 ## Serwer WebSocket: serve(port, obsluga, host, max_connections). Każde połączenie obsługuje osobne
 ## zadanie wywołujące obsluga(ws); ws.path i ws.headers opisują żądanie. Zwraca liczbę połączeń
 ## (po max_connections serwer czeka na zakończenie obsługi i kończy pracę).
-fun serve(port: int, obsluga, host: str = "127.0.0.1", max_connections = none) {
+fun serve(port: int, obsluga, host: str = "127.0.0.1", max_connections = none) needs net {
     s = socket.socket();
     s.bind((host, port));
     s.listen(16);

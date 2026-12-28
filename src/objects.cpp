@@ -7,6 +7,40 @@
 
 namespace ax {
 
+// ======================================================================= pamięć
+void* Pool::refill(size_t cls) {
+    const size_t sz = cls * 16, n = 16384 / sz;
+    char* block = static_cast<char*>(::operator new(sz * n));   // żyje do końca programu
+    for (size_t i = 1; i < n; i++) {
+        auto* f = reinterpret_cast<Free*>(block + i * sz);
+        f->next = lists[cls];
+        lists[cls] = f;
+    }
+    return block;
+}
+
+void Env::addIndex() {
+    if (!index) {
+        index = std::make_unique<std::unordered_map<int, size_t>>();
+        for (size_t i = 0; i < vars.size(); i++) (*index)[vars[i].name] = i;
+    } else (*index)[vars.back().name] = vars.size() - 1;
+}
+void envFree(Env* e) {
+    e->rc = 1;                   // destruktory wartości nie mogą zwolnić zasięgu drugi raz
+    e->clearVars();
+    e->parent.reset();
+    e->rc = 0;
+    if (EnvPool::free.size() >= 65536 || e->vars.capacity() > 64) { delete e; return; }
+    e->boundary = false;
+    e->fn = nullptr;
+    e->classBody = e->ownerClass = nullptr;
+    e->file = nullptr;
+    e->module = nullptr;
+    EnvPool::free.push_back(e);
+}
+
+uint32_t g_classVersion = 1;
+
 // ======================================================================= interning
 static std::vector<std::string>& nameTable() { static std::vector<std::string> t; return t; }
 static std::unordered_map<std::string, int>& nameIndex() { static std::unordered_map<std::string, int> m; return m; }
@@ -100,53 +134,99 @@ std::string strLower(const std::string& s) {
 }
 
 // ======================================================================= konstruktory
-Value mkStr(std::string s) { return Value::obj(std::make_shared<StrObj>(std::move(s))); }
-Value mkList(std::vector<Value> items) { auto l = std::make_shared<ListObj>(); l->items = std::move(items); return Value::obj(l); }
-Value mkTuple(std::vector<Value> items) { auto t = std::make_shared<TupleObj>(); t->items = std::move(items); return Value::obj(t); }
-Value mkDict() { return Value::obj(std::make_shared<DictObj>()); }
-Value mkBuiltin(const char* name, NativeFn fn) { return Value::obj(std::make_shared<BuiltinObj>(name, fn)); }
+Value mkStr(std::string s) { return Value::obj(makeObj<StrObj>(std::move(s))); }
+Value mkList(std::vector<Value> items) { auto l = makeObj<ListObj>(); l->items = std::move(items); return Value::obj(l); }
+Value mkTuple(std::vector<Value> items) { auto t = makeObj<TupleObj>(); t->items = std::move(items); return Value::obj(t); }
+Value mkDict() { return Value::obj(makeObj<DictObj>()); }
+Value mkBuiltin(const char* name, NativeFn fn) { return Value::obj(makeObj<BuiltinObj>(name, fn)); }
 
 // ======================================================================= słownik
 size_t ValueHash::operator()(const Value& v) const { return g_interp->hashValue(v); }
 bool ValueEq::operator()(const Value& a, const Value& b) const { return g_interp->equals(a, b); }
 
+size_t DictObj::locate(const Value& k, size_t h) const {
+    if (slots.empty()) return SIZE_MAX;
+    size_t m = slots.size() - 1;
+    for (size_t p = h & m;; p = (p + 1) & m) {
+        uint32_t s = slots[p];
+        if (s == 0) return SIZE_MAX;
+        if (s == 1 || hashes[s - 2] != h) continue;
+        const Value& e = entries[s - 2].first;
+        if (e.isInt() && k.isInt() ? e.i == k.i : g_interp->equals(e, k)) return p;
+    }
+}
+void DictObj::rehash(size_t cap) {
+    slots.assign(cap, 0);
+    used = 0;
+    size_t m = cap - 1;
+    for (size_t j = 0; j < entries.size(); j++) {
+        if (!alive[j]) continue;
+        size_t p = hashes[j] & m;
+        while (slots[p]) p = (p + 1) & m;
+        slots[p] = (uint32_t)j + 2;
+        used++;
+    }
+}
 Value* DictObj::find(const Value& k) {
-    auto it = index.find(k);
-    if (it == index.end()) return nullptr;
-    return &entries[it->second].second;
+    size_t h = g_interp->hashValue(k);   // także dla pustego słownika: klucz niehaszowalny to błąd
+    size_t p = locate(k, h);
+    return p == SIZE_MAX ? nullptr : &entries[slots[p] - 2].second;
 }
 void DictObj::set(const Value& k, const Value& v) {
-    auto it = index.find(k);
-    if (it != index.end()) { entries[it->second].second = v; return; }
-    index.emplace(k, entries.size());
+    size_t h = g_interp->hashValue(k);
+    size_t p = locate(k, h);
+    if (p != SIZE_MAX) { entries[slots[p] - 2].second = v; return; }
+    if ((used + 1) * 3 > slots.size() * 2) {
+        size_t cap = 8;
+        while (cap < (count + 1) * 3) cap *= 2;
+        rehash(cap);
+    }
+    size_t m = slots.size() - 1;
+    p = h & m;
+    while (slots[p] > 1) p = (p + 1) & m;
+    if (slots[p] == 0) used++;
+    slots[p] = (uint32_t)entries.size() + 2;
     entries.emplace_back(k, v);
     alive.push_back(true);
+    hashes.push_back(h);
     count++;
 }
 bool DictObj::erase(const Value& k) {
-    auto it = index.find(k);
-    if (it == index.end()) return false;
-    size_t i = it->second;
-    index.erase(it);
+    size_t p = locate(k, g_interp->hashValue(k));
+    if (p == SIZE_MAX) return false;
+    size_t i = slots[p] - 2;
+    slots[p] = 1;
     alive[i] = false;
-    entries[i].first = Value();
-    entries[i].second = Value();
+    std::pair<Value, Value> dead;
+    std::swap(dead, entries[i]);         // destruktory wartości dopiero po uporządkowaniu słownika
     count--;
     // kompaktowanie przy dużej liczbie usuniętych
     if (entries.size() > 32 && count < entries.size() / 2) {
         std::vector<std::pair<Value, Value>> ne;
+        std::vector<size_t> nh;
         ne.reserve(count);
-        for (size_t j = 0; j < entries.size(); j++) if (alive[j]) ne.push_back(std::move(entries[j]));
+        nh.reserve(count);
+        for (size_t j = 0; j < entries.size(); j++) if (alive[j]) { ne.push_back(std::move(entries[j])); nh.push_back(hashes[j]); }
         entries = std::move(ne);
+        hashes = std::move(nh);
         alive.assign(entries.size(), true);
-        index.clear();
-        for (size_t j = 0; j < entries.size(); j++) index.emplace(entries[j].first, j);
+        rehash(slots.size());
     }
     return true;
 }
 
 // ======================================================================= klasy
 const Value* ClassObj::lookup(int attr) const {
+    // bezpośrednio adresowana pamięć podręczna (klasa, nazwa) -> atrybut; ważna do zmiany którejkolwiek klasy
+    struct Entry { const ClassObj* cls = nullptr; int attr = -1; uint32_t version = 0; const Value* v = nullptr; };
+    static Entry cache[1024];
+    Entry& en = cache[(((uintptr_t)this >> 4) ^ (uintptr_t)attr * 31) & 1023];
+    if (en.cls == this && en.attr == attr && en.version == g_classVersion) return en.v;
+    const Value* v = lookupSlow(attr);
+    en = Entry{this, attr, g_classVersion, v};
+    return v;
+}
+const Value* ClassObj::lookupSlow(int attr) const {
     for (ClassObj* c : mro) {
         auto it = c->attrs.find(attr);
         if (it != c->attrs.end()) return &it->second;
@@ -293,6 +373,7 @@ inst:
 }
 
 int Interp::compare(const Value& a, const Value& b) {
+    if (a.isInt() && b.isInt()) return a.i < b.i ? -1 : a.i > b.i;
     if ((isKind(a, Kind::BigInt) || isKind(b, Kind::BigInt))) {
         if ((a.isInt() || isKind(a, Kind::BigInt)) && (b.isInt() || isKind(b, Kind::BigInt))) return bigCompare(a, b);
         if ((a.isNum() || isKind(a, Kind::BigInt)) && (b.isNum() || isKind(b, Kind::BigInt))) {
@@ -398,13 +479,14 @@ bool Interp::contains(const Value& c, const Value& item) {
     return found;
 }
 
+static inline size_t hashInt(int64_t v) { uint64_t h = (uint64_t)v * 0x9E3779B97F4A7C15ull; return (size_t)(h ^ (h >> 32)); }
 size_t Interp::hashValue(const Value& v) {
     switch (v.t) {
         case Value::T::None: return 0x9e3779b9;
-        case Value::T::Bool: return std::hash<int64_t>()(v.b);
-        case Value::T::Int: return std::hash<int64_t>()(v.i);
+        case Value::T::Bool: return hashInt(v.b);
+        case Value::T::Int: return hashInt(v.i);
         case Value::T::Float:
-            if (v.f == std::floor(v.f) && std::fabs(v.f) < 9.2e18) return std::hash<int64_t>()((int64_t)v.f);
+            if (v.f == std::floor(v.f) && std::fabs(v.f) < 9.2e18) return hashInt((int64_t)v.f);
             return std::hash<double>()(v.f);
         default: break;
     }

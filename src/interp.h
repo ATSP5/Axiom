@@ -13,45 +13,14 @@
 
 namespace ax {
 
-// ---------------------------------------------------------------- środowisko (zasięgi)
-struct Var {
-    int name;
-    Value v;
-    TypeNode* type = nullptr;
-    bool isConst = false;
-};
-
-struct Env {
-    EnvRef parent;
-    bool boundary = false;              // granica funkcji / modułu / klasy
-    FuncDecl* fn = nullptr;             // dla granicy funkcji: global / nonlocal
-    ClassObj* classBody = nullptr;      // podczas wykonywania ciała klasy
-    ClassObj* ownerClass = nullptr;     // granica metody: klasa, w której ją zdefiniowano (dostęp private)
-    const std::string* file = nullptr;
-    ModuleObj* module = nullptr;
-    std::vector<Var> vars;
-    std::unordered_map<int, size_t> index;   // używane gdy zmiennych jest dużo
-
-    Var* find(int name) {
-        if (!index.empty()) {
-            auto it = index.find(name);
-            return it == index.end() ? nullptr : &vars[it->second];
-        }
-        for (auto& v : vars) if (v.name == name) return &v;
-        return nullptr;
-    }
-    Var& define(int name, Value v, TypeNode* t = nullptr, bool c = false) {
-        if (Var* e = find(name)) { e->v = std::move(v); e->type = t; e->isConst = c; return *e; }
-        vars.push_back(Var{name, std::move(v), t, c});
-        if (vars.size() > 12) {
-            if (index.empty()) for (size_t i = 0; i < vars.size(); i++) index[vars[i].name] = i;
-            else index[name] = vars.size() - 1;
-        }
-        return vars.back();
-    }
-};
-
-EnvRef newEnv(const EnvRef& parent, bool boundary = false);
+// środowisko (Env, Var): value.h
+inline EnvRef newEnv(const EnvRef& parent, bool boundary = false) {
+    EnvRef e(envAlloc());
+    e->parent = parent;
+    e->boundary = boundary;
+    if (parent) { e->file = parent->file; e->module = parent->module; }
+    return e;
+}
 
 // ---------------------------------------------------------------- wyjątki i sygnały
 struct AxThrow { Value exc; };
@@ -150,6 +119,9 @@ struct Interp {
     struct PendingTest { Node* node; EnvRef env; const std::string* file; };
     bool testMode = false;
     std::vector<PendingTest> pendingTests;
+    int propTrials = 100;              // testy własności (proptest.cpp): --trials, --seed
+    uint64_t propSeed = 0;
+    std::string runProperty(Node* test, const EnvRef& env, const std::string& name, const std::string& path);
     int runTests(const std::vector<std::string>& files, const std::string& filter, const std::string& junitPath);
 
     // uruchamianie
@@ -160,11 +132,21 @@ struct Interp {
 
     // wykonywanie
     Sig exec(Node* s, const EnvRef& env);
+    Sig execRaw(Node* s, const EnvRef& env);      // bez obsługi ControlSignal (robi to execStatements / exec)
     Sig execInner(Node* s, const EnvRef& env);
+    Sig execAssign(Node* s, const EnvRef& env);
+    Sig execAugAssign(Node* s, const EnvRef& env);
+    void replEcho(const Value& v);
     Sig execBlock(Node* blk, const EnvRef& env, bool newScope);
     Sig execStatements(Node* blk, const EnvRef& env);
     Value blockValue(Node* blk, const EnvRef& env);
     Value eval(Node* e, const EnvRef& env);
+    Value evalSlow(Node* e, const EnvRef& env);
+    Value evalBinary(Node* e, const EnvRef& env);
+    Value evalCompare(Node* e, const EnvRef& env);
+    Value evalAttr(Node* e, const EnvRef& env);
+    Value evalIndex(Node* e, const EnvRef& env);
+    Value evalLogic(Node* e, const EnvRef& env);
     Sig execTry(Node* s, const EnvRef& env);
     Sig execWith(Node* s, size_t idx, const EnvRef& env);
     Sig execFor(Node* s, const EnvRef& env);
@@ -178,13 +160,14 @@ struct Interp {
     // zmienne
     Value lookup(int name, const EnvRef& env, Node* at);
     void assignName(int name, Value v, const EnvRef& env);
+    void assignNameAt(Node* at, Value v, const EnvRef& env);   // z podpowiedzią pozycji zmiennej
     void assignTarget(Node* target, const Value& v, const EnvRef& env, bool defineLocal = false);
     void unpack(Node* target, const Value& v, const EnvRef& env, bool defineLocal);
 
     // wywołania
     Value call(const Value& f, Args& a);
     Value call0(const Value& f) { Args a; return call(f, a); }
-    Value call1(const Value& f, Value x) { Args a; a.pos.push_back(std::move(x)); return call(f, a); }
+    Value call1(const Value& f, Value x);
     Value call2(const Value& f, Value x, Value y) { Args a; a.pos.push_back(std::move(x)); a.pos.push_back(std::move(y)); return call(f, a); }
     Value callFunction(FunctionObj* f, Args& a, const Value* self);
     Value runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV);
@@ -198,6 +181,18 @@ struct Interp {
     Value callMethod(const Value& obj, int name, Args& a);
     Value instantiate(ClassObj* c, const Ref& cref, Args& a);
     Value evalCall(Node* e, const EnvRef& env);
+    Value evalCallSlow(Node* e, const EnvRef& env);
+    // funkcja prosta (fast.h): argumenty trafiają od razu do zasięgu wywołania
+    Value callSimple(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName = -1);
+    // Zależności (needs) sprawdza przed uruchomieniem check.cpp. Tu tylko to, czego nie widać statycznie:
+    // metody obiektów o nieznanym typie i funkcje pobrane z modułu inną drogą niż `moduł.nazwa`.
+    size_t needsFloor = 0;             // ramki poniżej należą do kodu, który importuje moduł
+    uint8_t callerNeeds() const { return frames.size() <= needsFloor ? NEED_ALL : frames.back().fn->decl->needs; }
+    void checkNeeds(const FuncDecl* d) { if (d->needs && !d->isCtor && (d->needs & ~callerNeeds())) needsError(d->needs, d->name); }
+    [[noreturn]] void needsError(uint8_t needs, const std::string& what);
+    // szuka źródła modułu Axiom (lib/, AXIOM_PATH, pakiety, katalog pliku); false = nie znaleziono
+    bool findModule(const std::string& dotted, int level, const std::string* fromFile, std::string& path, std::string& src);
+    Value finishSimple(FunctionObj* f, const EnvRef& ne, size_t off);
     void buildArgs(Node* call, const EnvRef& env, Args& a);
     bool isCallable(const Value& v);
 
@@ -261,6 +256,7 @@ struct Interp {
     // modyfikatory dostępu, właściwości, pola statyczne (members.cpp)
     ClassObj* currentClass();
     void checkAccess(ClassObj* c, int name, ClassObj* from);
+    bool accessOk(ClassObj* c, int name, ClassObj* from);   // jak checkAccess, ale bez zgłaszania błędu
     bool isCtorContext(ClassObj* cls);
     bool setStatic(ClassObj* c, int name, const Value& v);
     Value inferCtorTypes(ClassObj* c, const Ref& cref, Args& a);

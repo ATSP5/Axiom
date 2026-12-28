@@ -1,5 +1,6 @@
 // Axiom — punkt wejścia: CLI, REPL.
 #include "interp.h"
+#include "check.h"
 #include "parser.h"
 #include "tools.h"
 #include <algorithm>
@@ -74,8 +75,10 @@ static void usage() {
             "  axiom                         interactive console (REPL)\n"
             "  axiom <file.ax> [arg...]      run a script\n"
             "  axiom run <file.ax> [arg...]\n"
-            "  axiom check <file.ax>         check syntax without running\n"
+            "  axiom check [--fix] <file|dir...>  check syntax, ownership and dependencies (--fix: add missing needs / mut)\n"
+            "  axiom needs <file|dir...>     list what each function needs: network, database, files...\n"
             "  axiom test [file|dir...]      run test \"name\" { ... } blocks (--filter TEXT, --junit report.xml)\n"
+            "                                property tests, test \"name\" (x: int) { ... }: --trials N, --seed N|random\n"
             "  axiom fmt [--check] <file...> format source code (axfmt)\n"
             "  axiom doc <file.ax> [-o out]  generate Markdown documentation from ## comments (axdoc)\n"
             "  axiom migrate <file.py> [-o out.ax]  convert Python to Axiom (with a report of manual fixes)\n"
@@ -97,8 +100,10 @@ static void usage() {
         "  axiom                         interaktywna konsola (REPL)\n"
         "  axiom <plik.ax> [arg...]      uruchom skrypt\n"
         "  axiom run <plik.ax> [arg...]\n"
-        "  axiom check <plik.ax>         sprawdź składnię bez uruchamiania\n"
+        "  axiom check [--fix] <plik|katalog...>  sprawdź składnię, własność i zależności (--fix: dopisz brakujące needs / mut)\n"
+        "  axiom needs <plik|katalog...> wypisz zależności funkcji: sieć, baza danych, pliki...\n"
         "  axiom test [plik|katalog...]  uruchom bloki test \"nazwa\" { ... } (--filter TEKST, --junit raport.xml)\n"
+        "                                testy własności, test \"nazwa\" (x: int) { ... }: --trials N, --seed N|random\n"
         "  axiom fmt [--check] <plik...> sformatuj kod źródłowy (axfmt)\n"
         "  axiom doc <plik.ax> [-o wyj]  dokumentacja Markdown z komentarzy ## (axdoc)\n"
         "  axiom migrate <plik.py> [-o wyj.ax]  konwersja z Pythona (z raportem miejsc do poprawy)\n"
@@ -629,7 +634,7 @@ static int repl(Interp& I) {
                     "w konsoli ';' po ostatniej instrukcji można pominąć. Strzałki: historia i edycja,\n"
                     "Tab: podpowiedzi, %%time <wyrażenie>: pomiar czasu.\n", kVersion);
     std::fflush(stdout);
-    auto mod = std::make_shared<ModuleObj>("__main__");
+    auto mod = makeObj<ModuleObj>("__main__");
     mod->env = I.makeModuleEnv("<repl>", mod.get());
     I.scriptDir = ".";
     I.replMode = true;
@@ -664,7 +669,7 @@ static int repl(Interp& I) {
             std::fflush(stdout);
             std::fprintf(stderr, "%s\n", I.formatException(e.exc).c_str());
         } catch (SyntaxError& se) {
-            std::fprintf(stderr, "<repl>:%d:%d: %s: %s\n", se.line, se.col, tr("błąd składni").c_str(), tr(se.what()).c_str());
+            std::fprintf(stderr, "%s\n", se.report().c_str());
         } catch (ExitRequest& ex) {
             return ex.code;
         }
@@ -686,6 +691,9 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
     std::setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
     if (!g_selfExe.empty() && loadEmbedded(g_selfExe)) {   // program zbudowany przez axiom build
         Interp I;
+        g_findModule = [&I](const std::string& dotted, int level, const std::string& from, std::string& path, std::string& src) {
+            return I.findModule(dotted, level, &from, path, src);
+        };
         for (int k = 0; k < 10; k++) I.searchPaths.push_back("app/lib" + std::to_string(k));
         addSearchPaths(I, exeDir);
         I.argv.push_back(g_selfExe);
@@ -701,6 +709,9 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
     }
     Interp I;
     I.selfExe = g_selfExe;
+    g_findModule = [&I](const std::string& dotted, int level, const std::string& from, std::string& path, std::string& src) {
+        return I.findModule(dotted, level, &from, path, src);
+    };
     addSearchPaths(I, exeDir);
     if (args.empty()) return repl(I);
     std::string cmd = args[0];
@@ -745,6 +756,13 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
         for (size_t i = 0; i < rest.size(); i++) {
             if (rest[i] == "--filter" && i + 1 < rest.size()) filter = rest[++i];
             else if (rest[i] == "--junit" && i + 1 < rest.size()) junit = rest[++i];
+            else if (rest[i] == "--trials" && i + 1 < rest.size()) I.propTrials = std::max(1, std::atoi(rest[++i].c_str()));
+            else if (rest[i] == "--seed" && i + 1 < rest.size()) {
+                if (rest[++i] == "random") {
+                    I.propSeed = (uint64_t)std::chrono::system_clock::now().time_since_epoch().count() % 1000000007ull;
+                    std::printf("seed: %llu\n", (unsigned long long)I.propSeed);
+                } else I.propSeed = std::strtoull(rest[i].c_str(), nullptr, 10);
+            }
             else if (rest[i] == "--coverage") cover = true;
             else if (rest[i] == "--lcov" && i + 1 < rest.size()) { cover = true; lcov = rest[++i]; }
             else paths.push_back(rest[i]);
@@ -786,24 +804,26 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
         }
         return rc;
     }
-    if (cmd == "check" || cmd == "tokens") {
+    if (cmd == "check" || cmd == "needs") {
+        if (rest.empty()) { usage(); return 2; }
+        for (auto& a : rest) if (a != "--fix") { setupProject(I, a); break; }
+        return cmd == "check" ? toolCheck(rest) : toolNeeds(rest);
+    }
+    if (cmd == "tokens") {
         if (args.size() < 2) { usage(); return 2; }
         std::string src;
         if (!readAllFile(args[1], src)) { std::fprintf(stderr, "axiom: %s%s'\n", tr("nie można otworzyć pliku '").c_str(), args[1].c_str()); return 2; }
         try {
-            if (cmd == "tokens") {
+            {
                 Lexer lx(src, args[1]);
                 for (auto& t : lx.run()) {
                     const char* tn[] = {"END", "NL", "IDENT", "KEYWORD", "INT", "FLOAT", "STRING", "FSTRING", "OP"};
                     std::printf("%4d:%-3d %-8s %s\n", t.line, t.col, tn[(int)t.type],
                                 t.type == Tok::Int ? std::to_string(t.ival).c_str() : t.text.c_str());
                 }
-            } else {
-                parseSource(src, args[1]);
-                std::printf("%s: %s\n", args[1].c_str(), tr("składnia poprawna").c_str());
             }
         } catch (SyntaxError& se) {
-            std::fprintf(stderr, "%s:%d:%d: %s: %s\n", se.file.c_str(), se.line, se.col, tr("błąd składni").c_str(), tr(se.what()).c_str());
+            std::fprintf(stderr, "%s\n", se.report().c_str());
             return 1;
         }
         return 0;

@@ -1,5 +1,5 @@
 // Axiom — funkcje, typy, metody i moduły wbudowane.
-#include "interp.h"
+#include "fast.h"
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -14,14 +14,15 @@ namespace ax {
 static int N(const char* s) { return intern(s); }
 
 // ======================================================================= argumenty
-void argCount(Interp& I, const Args& a, size_t lo, size_t hi, const char* fn) {
-    if (a.pos.size() < lo || a.pos.size() > hi) {
+[[noreturn]] AX_NOINLINE static void badArgCount(Interp& I, const Args& a, size_t lo, size_t hi, const char* fn) {
         std::string m = std::string(fn) + "() przyjmuje ";
         if (lo == hi) m += std::to_string(lo);
         else if (hi == SIZE_MAX) m += "co najmniej " + std::to_string(lo);
         else m += "od " + std::to_string(lo) + " do " + std::to_string(hi);
         I.raise("TypeError", m + " argumentów, podano " + std::to_string(a.pos.size()));
-    }
+}
+void argCount(Interp& I, const Args& a, size_t lo, size_t hi, const char* fn) {
+    if (a.pos.size() < lo || a.pos.size() > hi) badArgCount(I, a, lo, hi, fn);
 }
 int64_t argInt(Interp& I, const Args& a, size_t i, const char* fn) {
     const Value& v = a.pos.at(i);
@@ -144,7 +145,7 @@ static Value ctorTuple(Interp& I, Value, Args& a) {
 }
 static Value ctorDict(Interp& I, Value, Args& a) {
     argCount(I, a, 0, 1, "dict");
-    auto d = std::make_shared<DictObj>();
+    auto d = makeObj<DictObj>();
     if (!a.pos.empty()) {
         if (isKind(a.pos[0], Kind::Dict)) as<DictObj>(a.pos[0])->each([&](const Value& k, const Value& v) { d->set(k, v); });
         else for (auto& p : I.toVector(a.pos[0])) {
@@ -159,7 +160,7 @@ static Value ctorDict(Interp& I, Value, Args& a) {
 }
 static Value ctorSet(Interp& I, Value, Args& a) {
     argCount(I, a, 0, 1, "set");
-    auto s = std::make_shared<SetObj>();
+    auto s = makeObj<SetObj>();
     if (!a.pos.empty()) for (auto& x : I.toVector(a.pos[0])) { I.hashValue(x); s->d.set(x, Value()); }
     return Value::obj(s);
 }
@@ -169,7 +170,7 @@ static Value ctorRange(Interp& I, Value, Args& a) {
     if (a.pos.size() == 1) hi = argInt(I, a, 0, "range");
     else { lo = argInt(I, a, 0, "range"); hi = argInt(I, a, 1, "range"); if (a.pos.size() == 3) st = argInt(I, a, 2, "range"); }
     if (st == 0) I.raise("ValueError", "range(): krok nie może być zerem");
-    return Value::obj(std::make_shared<RangeObj>(lo, hi, st));
+    return Value::obj(makeObj<RangeObj>(lo, hi, st));
 }
 static Value ctorType(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "type");
@@ -195,7 +196,7 @@ static Value ctorType(Interp& I, Value, Args& a) {
 }
 static Value ctorObject(Interp& I, Value self, Args& a) {
     argCount(I, a, 0, 0, "object");
-    return Value::obj(std::make_shared<InstanceObj>(I.cls("object"), self.o));
+    return Value::obj(makeObj<InstanceObj>(I.cls("object"), self.o));
 }
 static Value ctorNoInstance(Interp& I, Value self, Args&) {
     I.raise("TypeError", "nie można bezpośrednio tworzyć obiektów typu '" + as<ClassObj>(self)->name + "'");
@@ -330,10 +331,20 @@ static Value bSum(Interp& I, Value, Args& a) {
 
 static Value sortedImpl(Interp& I, std::vector<Value> items, const Value& key, bool reverse) {
     std::vector<Value> keys;
-    if (!key.isNone()) for (auto& x : items) keys.push_back(I.call1(key, x));
+    if (!key.isNone()) { keys.reserve(items.size()); for (auto& x : items) keys.push_back(I.call1(key, x)); }
+    auto& ks = key.isNone() ? items : keys;
+    if (std::all_of(ks.begin(), ks.end(), [](const Value& k) { return k.isInt(); })) {   // same liczby całkowite
+        std::vector<std::pair<int64_t, size_t>> v(items.size());
+        for (size_t i = 0; i < v.size(); i++) v[i] = {ks[i].i, i};
+        if (reverse) std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.first > y.first; });
+        else std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.first < y.first; });
+        std::vector<Value> out;
+        out.reserve(v.size());
+        for (auto& p : v) out.push_back(std::move(items[p.second]));
+        return mkList(std::move(out));
+    }
     std::vector<size_t> idx(items.size());
     std::iota(idx.begin(), idx.end(), 0);
-    auto& ks = key.isNone() ? items : keys;
     std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) {
         int c = I.compare(ks[x], ks[y]);
         return reverse ? c > 0 : c < 0;
@@ -538,7 +549,7 @@ static Value bOpen(Interp& I, Value, Args& a) {
     if (mode.find('+') != std::string::npos) cm += "+";
     std::FILE* f = openFileUtf8(path, cm.c_str());
     if (!f) I.raise("FileNotFoundError", "nie można otworzyć pliku '" + path + "'");
-    auto fo = std::make_shared<FileObj>();
+    auto fo = makeObj<FileObj>();
     fo->fp = f;
     fo->path = path;
     fo->mode = mode;
@@ -574,6 +585,12 @@ static Value directive(Interp& I, Value self, Args& a) {
         argCount(I2, b, 1, 1, "dekorator");
         return b.pos[0];
     });
+}
+
+// @cuda / @device: nie ma jeszcze kompilatora GPU, a liczenie po cichu na CPU byłoby mylące
+static Value gpuDirective(Interp& I, Value, Args&) {
+    I.raise("NotImplementedError", "@cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — "
+                                   "usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)");
 }
 
 // moduły-zaślepki dla funkcji z późniejszych etapów
@@ -995,7 +1012,7 @@ METHOD(dUpdate) {
 }
 METHOD(dClear) { D->clear(); return Value(); }
 METHOD(dCopy) {
-    auto d = std::make_shared<DictObj>();
+    auto d = makeObj<DictObj>();
     D->each([&](const Value& k, const Value& v) { d->set(k, v); });
     d->keyT = D->keyT; d->valT = D->valT;
     return Value::obj(d);
@@ -1016,7 +1033,7 @@ METHOD(stPop) {
     return r;
 }
 METHOD(stClear) { SD->clear(); return Value(); }
-METHOD(stCopy) { auto s = std::make_shared<SetObj>(); SD->each([&](const Value& k, const Value&) { s->d.set(k, Value()); }); s->elem = STAG; return Value::obj(s); }
+METHOD(stCopy) { auto s = makeObj<SetObj>(); SD->each([&](const Value& k, const Value&) { s->d.set(k, Value()); }); s->elem = STAG; return Value::obj(s); }
 static Value setOp(Interp& I, Value self, Args& a, int op) {
     Value acc = self;
     for (auto& x : a.pos) {
@@ -1354,13 +1371,13 @@ static Value osExists(Interp& I, Value, Args& a) {
 }
 
 static Value makeModule(const std::string& name, std::initializer_list<std::pair<const char*, Value>> items) {
-    auto m = std::make_shared<ModuleObj>(name);
+    auto m = makeObj<ModuleObj>(name);
     for (auto& p : items) m->natives[intern(p.first)] = p.second;
     return Value::obj(m);
 }
 
 static Value mathNamed(const char* n) {
-    auto b = std::make_shared<BuiltinObj>(n, mathFn1);
+    auto b = makeObj<BuiltinObj>(n, mathFn1);
     b->data = mkStr(n);
     return Value::obj(b);
 }
@@ -1423,11 +1440,11 @@ Value Interp::nativeModule(const std::string& name) {
 
 // ======================================================================= instalacja
 void Interp::installBuiltins() {
-    builtins = std::make_shared<Env>();
+    builtins = makeObj<Env>();
     builtins->boundary = true;
     auto def = [&](const char* n, Value v) { builtins->define(intern(n), v); };
     auto mkCls = [&](const char* n, ClassFlavor fl, ClassObj* base, NativeFn ctor, bool visible) -> ClassObj* {
-        auto c = std::make_shared<ClassObj>(n);
+        auto c = makeObj<ClassObj>(n);
         c->flavor = fl;
         c->ctor = ctor;
         c->mro.push_back(c.get());
@@ -1500,6 +1517,7 @@ void Interp::installBuiltins() {
     ClassObj* runtime = mkCls("RuntimeError", ClassFlavor::Class, exc, nullptr, true);
     mkCls("NotImplementedError", ClassFlavor::Class, runtime, nullptr, true);
     mkCls("RecursionError", ClassFlavor::Class, runtime, nullptr, true);
+    mkCls("NeedsError", ClassFlavor::Class, runtime, nullptr, true);     // funkcja bez wymaganej klauzuli needs
     mkCls("AssertionError", ClassFlavor::Class, exc, nullptr, true);
     mkCls("StopIteration", ClassFlavor::Class, exc, nullptr, true);
     mkCls("EOFError", ClassFlavor::Class, exc, nullptr, true);
@@ -1529,7 +1547,7 @@ void Interp::installBuiltins() {
         {"hasattr", bHasattr}, {"open", bOpen}, {"exit", bExit}, {"assert", bAssert}, {"gather", bGather},
         {"super", bSuper}, {"iter", bIter},
         // dyrektywy kompilatora
-        {"jit", directive}, {"aot", directive}, {"parallel_fn", directive}, {"cuda", directive}, {"device", directive},
+        {"jit", directive}, {"aot", directive}, {"parallel_fn", directive}, {"device", gpuDirective},
         {"inline", directive}, {"export", directive}, {"layout", directive}, {"noinline", directive},
     };
     for (auto& f : fns) def(f.n, mkBuiltin(f.n, f.f));
@@ -1549,9 +1567,9 @@ void Interp::installBuiltins() {
     // `@parallel` — słowo kluczowe w wyrażeniach, ale jako dekorator jest nazwą (patrz parser)
     def("cpu", mkStr("cpu"));
     auto stub = [&](const char* mod, std::initializer_list<const char*> names, const char* stage) {
-        auto m = std::make_shared<ModuleObj>(mod);
+        auto m = makeObj<ModuleObj>(mod);
         for (const char* n : names) {
-            auto b = std::make_shared<BuiltinObj>(std::string(mod) + "." + n, notYet);
+            auto b = makeObj<BuiltinObj>(std::string(mod) + "." + n, notYet);
             b->data = mkStr(std::string(mod) + "." + n + "(): " + stage);
             m->natives[intern(n)] = Value::obj(b);
         }
@@ -1560,7 +1578,7 @@ void Interp::installBuiltins() {
     stub("gpu", {"global_id", "local_id", "block_id", "sync_threads", "shared"}, "GPU Runtime będzie dostępny w etapie 5");
     stub("cuda", {"launch", "stream", "synchronize", "device_count"}, "GPU Runtime będzie dostępny w etapie 5");
     // @cuda jako dekorator: moduł `cuda` jest wywoływalny
-    as<ModuleObj>(builtins->find(intern("cuda"))->v)->natives[intern("__call__")] = mkBuiltin("cuda", directive);
+    as<ModuleObj>(builtins->find(intern("cuda"))->v)->natives[intern("__call__")] = mkBuiltin("cuda", gpuDirective);
     stub("tensor", {"zeros", "ones", "empty", "rand", "from_list", "arange"}, "tensory będą dostępne w etapie 5");
 }
 

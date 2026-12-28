@@ -1,0 +1,49 @@
+== narzedzia/wlasciwosci.ax
+  BŁĄD  sort zachowuje długość
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:6
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: xs = [0, 0]
+        znaleziony w próbie 2; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "sort zachowuje długość"
+  OK    odwrócenie dwa razy
+  BŁĄD  suma mniejsza od 1000
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:8
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: a = 1, b = 999
+        znaleziony w próbie 1; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "suma mniejsza od 1000"
+  BŁĄD  struct
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:9
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: p = Punkt(x=1, y=0), k = Kolor.Zielony, ko = <Konto object>
+        znaleziony w próbie 4; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "struct"
+  BŁĄD  tekst
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:10
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: s = 'ł'
+        znaleziony w próbie 8; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "tekst"
+  OK    utf8
+  BŁĄD  slownik
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:12
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: d = {'b': [], '': [], 'a': [], ' ': []}, o = none, t = (0, false), f = 0.0, u = 0, z = set{}
+        znaleziony w próbie 3; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "slownik"
+  BŁĄD  zły typ
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:13
+        TypeError: test: nie umiem wylosować wartości typu 'fn' dla 'f' — podaj zbiór: f in [...]
+  BŁĄD  rzadki
+        ValueError: test: warunek where spełniło tylko 0/2000 losowań — zawęź dane (nazwa in zbiór)
+  OK    zależne
+  BŁĄD  mutacja
+        Ślad wywołań (najnowsze na końcu):
+          narzedzia/wlasciwosci.ax:16
+        AssertionError: asercja nie powiodła się
+        najprostszy przykład: xs = [0, 0, 0]
+        znaleziony w próbie 4; powtórz: axiom test narzedzia/wlasciwosci.ax --filter "mutacja"
+
+Wynik: 3 zaliczonych, 8 niezaliczonych
+[exit 1]

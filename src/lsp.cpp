@@ -489,8 +489,9 @@ void publishDiagnostics(const Doc& d) {
             int end = be > bp ? byteToUtf16(l, be) : col + 1;
             Json dg = Json::obj();
             dg.set("range", range(line, col, line, end));
-            dg.set("severity", 2);
-            dg.set("source", "axiom lint");
+            const bool error = w.code[0] != 'L';
+            dg.set("severity", error ? 1 : 2);
+            dg.set("source", error ? "axiom check" : "axiom lint");
             dg.set("code", w.code);
             dg.set("message", w.msg);
             diags.push(dg);
@@ -536,7 +537,7 @@ const char* kKeywordsLsp[] = {
     "with", "defer", "const", "true", "false", "none", "and", "or", "not", "is", "lambda", "this", "super", "async",
     "await", "spawn", "parallel", "yield", "global", "nonlocal", "type", "select", "where", "orderby", "group", "by",
     "join", "on", "equals", "into", "let", "test", "xor", "static", "private", "protected", "public", "readonly", "prop",
-    "get", "set", "value", nullptr};
+    "get", "set", "value", "mut", "move", "needs", nullptr};
 
 Json handle(const std::string& method, const Json& params, bool& shutdown) {
     if (method == "initialize") {

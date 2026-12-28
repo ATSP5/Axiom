@@ -3,6 +3,7 @@
 // Przy starcie program sprawdza, czy ma dołączony pakiet; jeśli tak — uruchamia app/main.ax z pamięci.
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
 #include "interp.h"
+#include "check.h"
 #include "tools.h"
 #include <filesystem>
 #include <regex>
@@ -144,8 +145,9 @@ int toolBuild(Interp& I, const std::vector<std::string>& args, const std::string
     Node* prog = nullptr;
     try {
         prog = parseSource(src, in);
+        enforceChecks(prog, in);
     } catch (SyntaxError& se) {
-        std::fprintf(stderr, "%s:%d:%d: %s: %s\n", se.file.c_str(), se.line, se.col, tr("błąd składni").c_str(), tr(se.what()).c_str());
+        std::fprintf(stderr, "%s\n", se.report().c_str());
         return 1;
     }
     if (lib) {   // biblioteka skompilowana: binarne drzewo składni, importowane jak moduł .ax (bez źródła)

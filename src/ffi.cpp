@@ -279,7 +279,7 @@ Value fLoad(Interp& I, Value, Args& a) {
 
 Value ffiModule(Interp& I) {
     (void)I;
-    auto m = std::make_shared<ModuleObj>("ffi");
+    auto m = makeObj<ModuleObj>("ffi");
     for (auto& f : std::initializer_list<std::pair<const char*, NativeFn>>{
              {"alloc", fAlloc}, {"free", fFree}, {"read", fRead}, {"write", fWrite}, {"string", fString}, {"address", fAddress}, {"load", fLoad}})
         m->natives[intern(f.first)] = mkBuiltin(f.first, f.second);
@@ -350,7 +350,7 @@ Value importCHeader(Interp& I, const std::string& header, const std::string& ali
     src = std::regex_replace(src, std::regex("//[^\\n]*"), " ");
     src = std::regex_replace(src, std::regex("#[^\\n]*"), " ");
     src = std::regex_replace(src, std::regex("\\b(extern|__declspec\\([^)]*\\)|__cdecl|__stdcall|WINAPI|API|EXPORT|static|inline)\\b"), " ");
-    auto mod = std::make_shared<ModuleObj>(alias);
+    auto mod = makeObj<ModuleObj>(alias);
     mod->env = newEnv(I.builtins, true);
     std::regex proto("([A-Za-z_][\\w\\s\\*]*?[\\s\\*])([A-Za-z_]\\w*)\\s*\\(([^()]*)\\)\\s*;");
     int count = 0;
@@ -391,7 +391,7 @@ Value importCHeader(Interp& I, const std::string& header, const std::string& ali
                 st = e + 1;
             }
         }
-        mod->env->define(fd->nameId, Value::obj(std::make_shared<FunctionObj>(fd, mod->env)));
+        mod->env->define(fd->nameId, Value::obj(makeObj<FunctionObj>(fd, mod->env)));
         count++;
     }
     if (!count) I.raise("ImportError", "import c: w nagłówku '" + path + "' nie znaleziono deklaracji funkcji");

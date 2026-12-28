@@ -1,5 +1,6 @@
 // Axiom — interpreter: wykonywanie instrukcji, wyrażenia, wywołania, klasy, moduły.
-#include "interp.h"
+#include "fast.h"
+#include "check.h"
 #include "parser.h"
 #include "tools.h"
 #include <cmath>
@@ -12,14 +13,6 @@
 namespace ax {
 
 Interp* g_interp = nullptr;
-
-EnvRef newEnv(const EnvRef& parent, bool boundary) {
-    auto e = std::make_shared<Env>();
-    e->parent = parent;
-    e->boundary = boundary;
-    if (parent) { e->file = parent->file; e->module = parent->module; }
-    return e;
-}
 
 static int N(const char* s) { return intern(s); }
 
@@ -40,7 +33,7 @@ std::string Interp::location() const {
 Value Interp::makeException(ClassObj* c, const std::string& msg) {
     Ref cref;
     for (auto& r : classRefs) if (r.get() == c) { cref = r; break; }
-    auto inst = std::make_shared<InstanceObj>(c, cref);
+    auto inst = makeObj<InstanceObj>(c, cref);
     inst->setField(N("args"), mkTuple({mkStr(msg)}));
     inst->setField(N("message"), mkStr(msg));
     return Value::obj(inst);
@@ -263,24 +256,57 @@ void Interp::assignName(int name, Value v, const EnvRef& env) {
     env->define(name, std::move(v));
 }
 
+void Interp::assignNameAt(Node* at, Value v, const EnvRef& env) {
+    for (Env* e = env.get(); e; e = e->parent.get()) {
+        if (Var* var = e->find(at->name, at->hint)) {
+            if (var->isConst || (var->type && !coerceFast(v, var->type))) break;
+            var->v = std::move(v);
+            return;
+        }
+        if (!e->boundary) continue;
+        if (e->fn && e->fn->isMethod && e->fn->globals.empty() && e->fn->nonlocals.empty()) {   // x = ... -> this.x
+            static const int thisId = intern("this");
+            Var* tv = e->find(thisId);
+            if (tv && isKind(tv->v, Kind::Instance) && setFieldFast(*this, as<InstanceObj>(tv->v), at->name, v)) return;
+            break;
+        }
+        // nowa zmienna lokalna w zwykłej funkcji modułu (bez global / nonlocal i niejawnego this) albo w module
+        Env* p = e->parent.get();
+        if (!e->classBody && (e->fn ? !e->fn->isMethod && e->fn->globals.empty() && e->fn->nonlocals.empty() &&
+                                      p && p->boundary && !p->fn && !p->classBody
+                                    : e->module != nullptr)) {
+            env->add(at->name, std::move(v));
+            return;
+        }
+        break;
+    }
+    assignName(at->name, std::move(v), env);
+}
+
 void Interp::assignTarget(Node* t, const Value& v, const EnvRef& env, bool defineLocal) {
     switch (t->k) {
         case NK::Name:
             if (defineLocal) env->define(t->name, v);
-            else assignName(t->name, v, env);
+            else assignNameAt(t, v, env);
             return;
         case NK::Attr: {
             Value obj = eval(t->a, env);
+            if (isKind(obj, Kind::Instance)) { Value c = v; if (setFieldFast(*this, as<InstanceObj>(obj), t->name, c)) return; }
             setAttr(obj, t->name, v);
             return;
         }
         case NK::Index: {
             Value obj = eval(t->a, env);
             if (t->list.size() == 1 && t->list[0]->k != NK::Slice) {
-                setItem(obj, eval(t->list[0], env), v);
+                Value key = eval(t->list[0], env);
+                if (key.isInt() && isKind(obj, Kind::List) && !as<ListObj>(obj)->elem) {
+                    auto& items = as<ListObj>(obj)->items;
+                    if (key.i >= 0 && key.i < (int64_t)items.size()) { items[(size_t)key.i] = v; return; }
+                }
+                setItem(obj, key, v);
             } else if (t->list.size() == 1 && isKind(obj, Kind::Matrix)) {
                 Node* sn = t->list[0];
-                auto sl = std::make_shared<SliceObj>();
+                auto sl = makeObj<SliceObj>();
                 if (sn->a) sl->lo = eval(sn->a, env);
                 if (sn->b) sl->hi = eval(sn->b, env);
                 if (sn->c) sl->step = eval(sn->c, env);
@@ -302,7 +328,7 @@ void Interp::assignTarget(Node* t, const Value& v, const EnvRef& env, bool defin
                 std::vector<Value> keys;
                 for (Node* k : t->list) {
                     if (k->k == NK::Slice) {
-                        auto sl = std::make_shared<SliceObj>();
+                        auto sl = makeObj<SliceObj>();
                         if (k->a) sl->lo = eval(k->a, env);
                         if (k->b) sl->hi = eval(k->b, env);
                         if (k->c) sl->step = eval(k->c, env);
@@ -343,14 +369,19 @@ void Interp::unpack(Node* t, const Value& v, const EnvRef& env, bool defineLocal
 
 // ======================================================================= bloki
 Sig Interp::execStatements(Node* blk, const EnvRef& env) {
-    for (Node* s : blk->list) {
-        Sig r = exec(s, env);
-        if (r != Sig::None) return r;
+    try {
+        for (Node* s : blk->list) {
+            Sig r = execRaw(s, env);
+            if (r != Sig::None) return r;
+        }
+        return Sig::None;
+    } catch (ControlSignal& c) {      // return / break / continue wewnątrz wyrażenia blokowego
+        return c.sig;
     }
-    return Sig::None;
 }
 
 Sig Interp::execBlock(Node* blk, const EnvRef& env, bool newScope) {
+    if (!hasDefer(blk)) return newScope && (g_debugHook || needsScope(blk, env.get())) ? execStatements(blk, newEnv(env)) : execStatements(blk, env);
     EnvRef e = newScope ? newEnv(env) : env;
     std::vector<std::pair<Node*, EnvRef>> defers;
     deferStack.push_back(&defers);
@@ -422,27 +453,104 @@ Value Interp::blockValue(Node* blk, const EnvRef& env) {
 
 // ======================================================================= instrukcje
 Sig Interp::exec(Node* s, const EnvRef& env) {
-    if (g_debugHook) g_debugHook(s, env);
-    if (coverage) coverageHit(*this, env->file, s->line);
     try {
-        return execInner(s, env);
+        return execRaw(s, env);
     } catch (ControlSignal& c) {
         return c.sig;
     }
 }
 
-Sig Interp::execInner(Node* s, const EnvRef& env) {
+AX_NOINLINE Sig Interp::execAssign(Node* s, const EnvRef& env) {
+    if (s->list.size() != 1) return execInner(s, env);
+    Node* t = s->list[0];
+    if (t->k == NK::Name) { assignNameAt(t, eval(s->a, env), env); return Sig::None; }
+    if (t->k != NK::Index || t->list.size() != 1 || t->list[0]->k == NK::Slice) return execInner(s, env);
+    Value v = eval(s->a, env);
+    if (const Value* o = peek(*this, t->a, env)) {
+        const Value* k = peek(*this, t->list[0], env);
+        if (k && k->isInt() && isKind(*o, Kind::List) && !as<ListObj>(*o)->elem) {
+            auto& items = as<ListObj>(*o)->items;
+            if (k->i >= 0 && k->i < (int64_t)items.size()) { items[(size_t)k->i] = std::move(v); return Sig::None; }
+        }
+    }
+    Value obj = eval(t->a, env);
+    Value key = eval(t->list[0], env);
+    if (key.isInt() && isKind(obj, Kind::List) && !as<ListObj>(obj)->elem) {
+        auto& items = as<ListObj>(obj)->items;
+        if (key.i >= 0 && key.i < (int64_t)items.size()) { items[(size_t)key.i] = std::move(v); return Sig::None; }
+    }
+    setItem(obj, key, v);
+    return Sig::None;
+}
+
+AX_NOINLINE Sig Interp::execAugAssign(Node* s, const EnvRef& env) {
+    Node* t = s->a;
+    if (t->k != NK::Name) return execInner(s, env);
+    const Value* r = peek(*this, s->b, env);
+    Value rhs;
+    if (!r) {
+        // lewa strona jest odczytywana przed obliczeniem prawej
+        Value cur = eval(t, env), nv;
+        rhs = eval(s->b, env);
+        curLine = s->line;
+        if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
+        if (!(nv.isObj() && cur.isObj() && nv.o == cur.o)) assignNameAt(t, std::move(nv), env);
+        return Sig::None;
+    }
+    if (Var* v = env->classBody ? nullptr : findLocal(t, env.get())) {
+        Value nv;
+        // tekst, do którego nie ma innych odwołań: dopisanie w miejscu zamiast kopii całości
+        if (s->op == OP_ADD && !v->isConst && isKind(v->v, Kind::Str) && v->v.o->rc == 1 && isKind(*r, Kind::Str)) {
+            as<StrObj>(v->v)->s += as<StrObj>(*r)->s;
+            return Sig::None;
+        }
+        if (!v->isConst && arithFast(s->op, v->v, *r, nv) && (!v->type || coerceFast(nv, v->type))) { v->v = std::move(nv); return Sig::None; }
+    }
+    rhs = *r;
+    Value cur = eval(t, env), nv = binop(s->op, cur, rhs, true);
+    if (!(nv.isObj() && cur.isObj() && nv.o == cur.o)) assignNameAt(t, std::move(nv), env);
+    return Sig::None;
+}
+
+// Najczęstsze instrukcje; pozostałe wykonuje execInner.
+Sig Interp::execRaw(Node* s, const EnvRef& env) {
+    if (g_debugHook) g_debugHook(s, env);
+    if (coverage) coverageHit(*this, env->file, s->line);
     curLine = s->line;
     switch (s->k) {
         case NK::ExprStmt: {
             Value v = eval(s->a, env);
-            if (replMode && frames.empty() && !v.isNone()) {
-                std::string r = repr(v);
-                std::fwrite(r.data(), 1, r.size(), stdout);
-                std::fputc('\n', stdout);
-            }
+            if (replMode && frames.empty() && !v.isNone()) replEcho(v);
             return Sig::None;
         }
+        case NK::Assign: return execAssign(s, env);
+        case NK::AugAssign: return execAugAssign(s, env);
+        case NK::Return:
+            retVal = s->a ? eval(s->a, env) : Value();
+            return Sig::Return;
+        case NK::If: {
+            for (size_t i = 0, n = s->list.size(); i < n; i++) {
+                Value c = eval(s->list[i], env);
+                if (c.isBool() ? c.b : truthy(c)) return execBlock(s->list2[i], env, true);
+            }
+            if (s->c) return execBlock(s->c, env, true);
+            return Sig::None;
+        }
+        case NK::While: return execWhile(s, env);
+        case NK::For: return execFor(s, env);
+        default: break;
+    }
+    return execInner(s, env);
+}
+
+AX_NOINLINE void Interp::replEcho(const Value& v) {
+    std::string r = repr(v);
+    std::fwrite(r.data(), 1, r.size(), stdout);
+    std::fputc('\n', stdout);
+}
+
+AX_NOINLINE Sig Interp::execInner(Node* s, const EnvRef& env) {
+    switch (s->k) {
         case NK::Assign: {
             Value v = eval(s->a, env);
             for (Node* t : s->list) assignTarget(t, v, env);
@@ -450,21 +558,18 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
         }
         case NK::AugAssign: {
             Node* t = s->a;
-            if (t->k == NK::Name) {
-                Value cur = lookup(t->name, env, t);
-                Value rhs = eval(s->b, env);
-                Value nv = binop(s->op, cur, rhs, true);
-                if (!(nv.isObj() && cur.isObj() && nv.o == cur.o)) assignName(t->name, nv, env);
-            } else if (t->k == NK::Attr) {
+            if (t->k == NK::Attr) {
                 Value obj = eval(t->a, env);
-                Value cur = getAttr(obj, t->name);
-                Value nv = binop(s->op, cur, eval(s->b, env), true);
-                setAttr(obj, t->name, nv);
+                Value cur = getAttr(obj, t->name), nv;
+                Value rhs = eval(s->b, env);
+                if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
+                if (!isKind(obj, Kind::Instance) || !setFieldFast(*this, as<InstanceObj>(obj), t->name, nv)) setAttr(obj, t->name, nv);
             } else if (t->k == NK::Index && t->list.size() == 1 && t->list[0]->k != NK::Slice) {
                 Value obj = eval(t->a, env);
                 Value key = eval(t->list[0], env);
-                Value cur = getItem(obj, key);
-                Value nv = binop(s->op, cur, eval(s->b, env), true);
+                Value cur = getItem(obj, key), nv;
+                Value rhs = eval(s->b, env);
+                if (!arithFast(s->op, cur, rhs, nv)) nv = binop(s->op, cur, rhs, true);
                 setItem(obj, key, nv);
             } else {
                 raise("SyntaxError", "niepoprawny cel przypisania złożonego");
@@ -504,9 +609,6 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
             env->define(s->name, v, s->flag ? nullptr : s->type, s->flag);
             return Sig::None;
         }
-        case NK::Return:
-            retVal = s->a ? eval(s->a, env) : Value();
-            return Sig::Return;
         case NK::Break: sigLabel = s->name; return Sig::Break;
         case NK::Continue: sigLabel = s->name; return Sig::Continue;
         case NK::Pass: case NK::Global: case NK::Nonlocal: return Sig::None;
@@ -532,15 +634,6 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
             return Sig::None;
         case NK::Import: execImport(s, env); return Sig::None;
         case NK::ImportFrom: execImportFrom(s, env); return Sig::None;
-        case NK::If: {
-            for (size_t i = 0; i < s->list.size(); i++) {
-                if (truthy(eval(s->list[i], env))) return execBlock(s->list2[i], env, true);
-            }
-            if (s->c) return execBlock(s->c, env, true);
-            return Sig::None;
-        }
-        case NK::While: return execWhile(s, env);
-        case NK::For: return execFor(s, env);
         case NK::Try: return execTry(s, env);
         case NK::With: return execWith(s, 0, env);
         case NK::Match: {
@@ -550,7 +643,7 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
         }
         case NK::FuncDef: {
             FuncDecl* fd = s->fn;
-            Value f = Value::obj(std::make_shared<FunctionObj>(fd, env));
+            Value f = Value::obj(makeObj<FunctionObj>(fd, env));
             std::vector<Value> attrs;
             size_t realDecorators = 0;
             for (auto it = fd->decorators.rbegin(); it != fd->decorators.rend(); ++it) {
@@ -587,7 +680,7 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
             if (s->flag2 || !s->flag) return execStatements(s, env);   // extern / grupa importów
             return execBlock(s, env, true);
         case NK::TypeAliasDef:
-            env->define(s->name, Value::obj(std::make_shared<TypeAliasObj>(nameOf(s->name), s->type, env)));
+            env->define(s->name, Value::obj(makeObj<TypeAliasObj>(nameOf(s->name), s->type, env)));
             return Sig::None;
         case NK::Test:
             if (testMode) pendingTests.push_back(PendingTest{s, env, curFile});
@@ -611,9 +704,9 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
                 c->fields.push_back(fi);
                 return Sig::None;
             }
-            auto p = std::make_shared<PropertyObj>();
-            p->getter = Value::obj(std::make_shared<FunctionObj>(s->a->fn, env));
-            if (s->b) p->setter = Value::obj(std::make_shared<FunctionObj>(s->b->fn, env));
+            auto p = makeObj<PropertyObj>();
+            p->getter = Value::obj(makeObj<FunctionObj>(s->a->fn, env));
+            if (s->b) p->setter = Value::obj(makeObj<FunctionObj>(s->b->fn, env));
             p->setAccess = (uint8_t)s->ival;
             env->define(s->name, Value::obj(p));
             return Sig::None;
@@ -625,8 +718,17 @@ Sig Interp::execInner(Node* s, const EnvRef& env) {
 
 Sig Interp::execWhile(Node* s, const EnvRef& env) {
     int label = s->name;
-    while (truthy(eval(s->a, env))) {
-        Sig r = execBlock(s->b, env, true);
+    EnvRef be;
+    for (;;) {
+        Value c = eval(s->a, env);
+        if (!(c.isBool() ? c.b : truthy(c))) break;
+        Sig r;
+        if (!g_debugHook && !hasDefer(s->b) && !needsScope(s->b, env.get())) r = execStatements(s->b, env);
+        else {
+            if (!be || be->rc != 1) be = newEnv(env);      // zasięg przechwycony (lambda, zadanie): nowy na każdy obieg
+            r = execBlock(s->b, be, false);
+            if (be->rc == 1) be->clearVars();
+        }
         if (r == Sig::Break) {
             if (sigLabel < 0 || sigLabel == label) { sigLabel = -1; return Sig::None; }
             return r;
@@ -646,10 +748,19 @@ Sig Interp::execFor(Node* s, const EnvRef& env) {
     Value it = eval(s->b, env);
     Sig out = Sig::None;
     bool broke = false;
-    iterate(it, [&](const Value& item) -> bool {
-        EnvRef ie = newEnv(env);
-        assignTarget(s->a, item, ie, true);
-        Sig r = execBlock(s->c, ie, false);
+    EnvRef ie;
+    const bool plain = !hasDefer(s->c);
+    auto body = [&](const Value& item) -> bool {
+        if (!ie || ie->rc != 1) ie = newEnv(env);
+        if (s->a->k == NK::Name) {
+            if (ie->vars.size() == 1) {      // zasięg z poprzedniego obiegu
+                Var& lv = ie->vars[0];
+                lv.v = item; lv.type = nullptr; lv.isConst = false;
+            }
+            else ie->add(s->a->name, item);
+        } else assignTarget(s->a, item, ie, true);
+        Sig r = plain ? execStatements(s->c, ie) : execBlock(s->c, ie, false);
+        if (ie->rc == 1 && (ie->vars.size() != 1 || s->a->k != NK::Name)) ie->clearVars();
         if (r == Sig::Break) {
             if (sigLabel < 0 || sigLabel == label) { sigLabel = -1; broke = true; return false; }
             out = r; broke = true; return false;
@@ -660,7 +771,14 @@ Sig Interp::execFor(Node* s, const EnvRef& env) {
         }
         if (r == Sig::Return) { out = r; broke = true; return false; }
         return true;
-    });
+    };
+    if (isKind(it, Kind::Range)) {
+        auto* r = as<RangeObj>(it);
+        for (int64_t i = 0, n = r->length(); i < n; i++) if (!body(Value::integer(r->start + i * r->step))) break;
+    } else if (isKind(it, Kind::List)) {
+        auto* l = as<ListObj>(it);
+        for (size_t i = 0; i < l->items.size(); i++) { Value x = l->items[i]; if (!body(x)) break; }
+    } else iterate(it, body);
     if (!broke && s->d) return execBlock(s->d, env, true);
     return out;
 }
@@ -933,7 +1051,7 @@ static void computeMro(Interp& I, ClassObj* c) {
 
 void Interp::execClassDef(Node* s, const EnvRef& env) {
     ClassDecl* cd = s->cls;
-    auto co = std::make_shared<ClassObj>(cd->name);
+    auto co = makeObj<ClassObj>(cd->name);
     ClassObj* c = co.get();
     c->flavor = cd->kind == ClassKind::Struct ? ClassFlavor::Struct
               : cd->kind == ClassKind::Interface ? ClassFlavor::Interface
@@ -1004,7 +1122,7 @@ void Interp::execClassDef(Node* s, const EnvRef& env) {
         static int nm = N("name"), val = N("value");
         for (auto& vd : cd->variants) {
             if (vd.arity == 0) {
-                auto inst = std::make_shared<InstanceObj>(c, co);
+                auto inst = makeObj<InstanceObj>(c, co);
                 Value value = vd.value ? eval(vd.value, env) : Value::integer(next);
                 if (value.isInt()) next = value.i + 1;
                 inst->setField(nm, mkStr(nameOf(vd.name)));
@@ -1013,7 +1131,7 @@ void Interp::execClassDef(Node* s, const EnvRef& env) {
                 c->attrs[vd.name] = m;
                 c->enumMembers.push_back(m);
             } else {
-                auto vc = std::make_shared<ClassObj>(nameOf(vd.name));
+                auto vc = makeObj<ClassObj>(nameOf(vd.name));
                 vc->flavor = ClassFlavor::Variant;
                 vc->bases.push_back(c);
                 vc->baseRefs.push_back(co);
@@ -1078,7 +1196,7 @@ Value Interp::instantiate(ClassObj* c, const Ref& cref, Args& a) {
             complete.insert(c);
         }
     }
-    auto inst = std::make_shared<InstanceObj>(c, cref);
+    auto inst = makeObj<InstanceObj>(c, cref);
     Value self = Value::obj(inst);
     if (c->flavor == ClassFlavor::Variant) {
         if (a.pos.size() != (size_t)c->variantArity || !a.kw.empty())
@@ -1160,6 +1278,12 @@ bool Interp::isCallable(const Value& v) {
     }
 }
 
+Value Interp::call1(const Value& f, Value x) {
+    ArgsLease a;
+    a.a->pos.push_back(std::move(x));
+    return call(f, *a.a);
+}
+
 Value Interp::call(const Value& f, Args& a) {
     if (!f.isObj()) raise("TypeError", "obiekt typu '" + typeName(f) + "' nie jest wywoływalny");
     switch (f.o->kind) {
@@ -1220,7 +1344,7 @@ Value Interp::defineFunction(FuncDecl* fd, const EnvRef& env, Value f) {
         if (signatureKey(as<FunctionObj>(c)->decl, env) == key) { c = f; replaced = true; }
     if (!replaced) cands.push_back(f);
     if (cands.size() == 1) return f;
-    auto head = std::make_shared<FunctionObj>(fd, env);
+    auto head = makeObj<FunctionObj>(fd, env);
     head->overloads = std::move(cands);
     return Value::obj(head);
 }
@@ -1383,6 +1507,38 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
     EnvRef env = newEnv(f->closure, true);
     env->fn = d;
     env->ownerClass = f->owner;
+    static const TypeBindings noBindings;
+    const TypeBindings& tb = self && isKind(*self, Kind::Instance) ? classBindings(as<InstanceObj>(*self)->cls) : noBindings;
+    if (a.kw.empty() && a.pos.size() + (self ? 1 : 0) == d->params.size() && plainFunction(f) && bindingsOk(tb, d)) {
+        size_t i = 0;
+        for (auto& b : tb) env->add(b.first, b.second);
+        if (self) env->add(d->params[i++].name, *self);
+        for (auto& v : a.pos) env->add(d->params[i++].name, v);
+        return finishSimple(f, env, tb.size());
+    }
+    if (plainFunction(f) && tb.empty() && a.pos.size() + (self ? 1 : 0) <= d->params.size()) {
+        // argumenty nazwane i stałe wartości domyślne; każdy błąd (brak, powtórzenie) zgłasza kod ogólny niżej
+        const size_t np = a.pos.size() + (self ? 1 : 0), n = d->params.size();
+        size_t usedKw = 0;
+        bool ok = true;
+        for (size_t i = np; i < n && ok; i++) {
+            const Param& p = d->params[i];
+            if (!p.posOnly && a.getKw(p.name)) { usedKw++; continue; }
+            ok = p.deflt && (p.deflt->k == NK::Int || p.deflt->k == NK::Float || p.deflt->k == NK::Str || p.deflt->k == NK::True ||
+                             p.deflt->k == NK::False || p.deflt->k == NK::None);
+        }
+        if (ok && usedKw == a.kw.size()) {
+            size_t i = 0;
+            if (self) env->add(d->params[i++].name, *self);
+            for (auto& v : a.pos) env->add(d->params[i++].name, v);
+            for (; i < n; i++) {
+                const Param& p = d->params[i];
+                const Value* kv = p.posOnly ? nullptr : a.getKw(p.name);
+                env->add(p.name, kv ? *kv : eval(p.deflt, env));
+            }
+            return finishSimple(f, env, 0);
+        }
+    }
     // wiązanie argumentów
     std::vector<Value> pos;
     pos.reserve(a.pos.size() + 1);
@@ -1456,9 +1612,9 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
     }
 
     if (d->hasYield) {   // generator: ciało wykona się leniwie, przy kolejnych next()
-        auto g = std::make_shared<GeneratorObj>();
+        auto g = makeObj<GeneratorObj>();
         g->name = d->name;
-        auto fc = std::make_shared<FunctionObj>(*f);
+        auto fc = makeObj<FunctionObj>(*f);
         fc->overloads.clear();
         Value selfV = self ? *self : (pos.empty() ? Value() : pos[0]);
         g->co = std::make_shared<Coroutine>([this, fc, env, selfV, d]() {
@@ -1476,7 +1632,7 @@ Value Interp::callFunction(FunctionObj* f, Args& a, const Value* self) {
     }
     Value selfV = self ? *self : (pos.empty() ? Value() : pos[0]);
     if (d->isAsync) {   // funkcja async: ciało działa jako zadanie planisty (do pierwszego await — od razu)
-        auto fc = std::make_shared<FunctionObj>(*f);
+        auto fc = makeObj<FunctionObj>(*f);
         fc->overloads.clear();
         return schedSpawn(*this, [this, fc, env, selfV, d]() { return runFunctionBody(fc.get(), d, env, selfV); }, d->name);
     }
@@ -1539,6 +1695,14 @@ void Interp::profReport(size_t top, const std::string& sortBy) {
     if (v.size() > top) std::fprintf(stderr, "... %s %zu %s\n", L("i", "and"), v.size() - top, L("innych funkcji (--top N)", "more functions (--top N)"));
 }
 
+AX_NOINLINE static void traceCall(Interp& I, Value& exc, const std::string* file, int line, FuncDecl* d) {
+    I.addTrace(exc, std::string(file ? *file : "<?>") + ":" + std::to_string(line) + " (wywołanie " + d->name + ")");
+}
+[[noreturn]] AX_NOINLINE static void raiseLoopCtl(Interp& I) { I.raise("SyntaxError", "'break'/'continue' poza pętlą"); }
+AX_NOINLINE static Value coerceResult(Interp& I, const Value& v, FuncDecl* d, const EnvRef& env) {
+    return I.coerce(v, d->ret, env, ("wynik " + d->name).c_str());
+}
+
 Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, const Value& selfV) {
     ProfGuard pg(*this, f, d, env->file);
     frames.push_back(Frame{f, selfV, curLine, curFile});
@@ -1552,19 +1716,18 @@ Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, co
             try {
                 result = eval(d->body, env);
             } catch (ControlSignal& cs) {
-                if (cs.sig != Sig::Return) raise("SyntaxError", "'break'/'continue' poza pętlą");
+                if (cs.sig != Sig::Return) raiseLoopCtl(*this);
                 result = retVal;
             }
         } else {
             Sig r = execBlock(d->body, env, false);
-            if (r == Sig::Return) result = retVal;
-            else if (r == Sig::Break || r == Sig::Continue) raise("SyntaxError", "'break'/'continue' poza pętlą");
+            if (r == Sig::Return) result = std::move(retVal);
+            else if (r == Sig::Break || r == Sig::Continue) raiseLoopCtl(*this);
             retVal = Value();
         }
     } catch (AxThrow& ex) {
         frames.pop_back();
-        std::string where = std::string(savedFile ? *savedFile : "<?>") + ":" + std::to_string(savedLine) + " (wywołanie " + d->name + ")";
-        addTrace(ex.exc, where);
+        traceCall(*this, ex.exc, savedFile, savedLine, d);
         curFile = savedFile;
         curLine = savedLine;
         throw;
@@ -1577,14 +1740,82 @@ Value Interp::runFunctionBody(FunctionObj* f, FuncDecl* d, const EnvRef& env, co
     frames.pop_back();
     curFile = savedFile;
     curLine = savedLine;
-    if (d->ret) result = coerce(result, d->ret, env, ("wynik " + d->name).c_str());
+    if (d->ret && !coerceFast(result, d->ret)) result = coerceResult(*this, result, d, env);
     return result;
+}
+
+// Zasięg wywołania ma już wszystkie argumenty: sprawdzenie typów i ciało funkcji.
+Value Interp::finishSimple(FunctionObj* f, const EnvRef& ne, size_t off) {   // off: zmienne przed argumentami (T)
+    FuncDecl* d = f->decl;
+    for (size_t i = 0; i < d->params.size(); i++) {
+        TypeNode* t = d->params[i].type;
+        if (t && !coerceFast(ne->vars[off + i].v, t)) {
+            Value v = coerce(ne->vars[off + i].v, t, ne, nameOf(d->params[i].name).c_str());
+            ne->vars[off + i].v = std::move(v);
+        }
+    }
+    static const Value none;
+    if (!profiling && !d->exprBody && !hasDefer(d->body)) {      // jak runFunctionBody, bez pomiarów i bloków defer
+        frames.push_back(Frame{f, d->params.empty() ? none : ne->vars[off].v, curLine, curFile});
+        checkRecursion();
+        const std::string* savedFile = curFile;
+        const int savedLine = curLine;
+        curFile = ne->file;
+        Sig r;
+        try {
+            r = execStatements(d->body, ne);
+            if (r == Sig::Break || r == Sig::Continue) raiseLoopCtl(*this);
+        } catch (AxThrow& ex) {
+            frames.pop_back();
+            traceCall(*this, ex.exc, savedFile, savedLine, d);
+            curFile = savedFile;
+            curLine = savedLine;
+            throw;
+        } catch (...) {
+            frames.pop_back();
+            curFile = savedFile;
+            curLine = savedLine;
+            throw;
+        }
+        frames.pop_back();
+        curFile = savedFile;
+        curLine = savedLine;
+        Value result;
+        if (r == Sig::Return) result = std::move(retVal);
+        if (d->ret && !coerceFast(result, d->ret)) return coerceResult(*this, result, d, ne);
+        return result;
+    }
+    return runFunctionBody(f, d, ne, d->params.empty() ? none : ne->vars[off].v);
+}
+
+Value Interp::callSimple(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName) {
+    FuncDecl* d = f->decl;
+    EnvRef ne = newEnv(f->closure, true);
+    ne->fn = d;
+    ne->ownerClass = f->owner;
+    size_t i = 0, off = 0;
+    if (self) {
+        for (auto& b : classBindings(as<InstanceObj>(*self)->cls)) { ne->add(b.first, b.second); off++; }
+        ne->add(d->params[i++].name, *self);
+    }
+    for (Node* arg : callNode->list) {
+        const Value* v = peek(*this, arg->a, env);
+        if (v) ne->add(d->params[i++].name, *v);
+        else ne->add(d->params[i++].name, eval(arg->a, env));
+    }
+    curLine = callNode->line;
+    if (self) checkNeeds(d);
+    if (accessName >= 0) checkAccess(as<InstanceObj>(*self)->cls, accessName, currentClass());
+    return finishSimple(f, ne, off);
 }
 
 void Interp::buildArgs(Node* call, const EnvRef& env, Args& a) {
     for (Node* arg : call->list) {
         switch (arg->k) {
-            case NK::ArgPos: a.pos.push_back(eval(arg->a, env)); break;
+            case NK::ArgPos:
+                if (const Value* v = peek(*this, arg->a, env)) a.pos.push_back(*v);
+                else a.pos.push_back(eval(arg->a, env));
+                break;
             case NK::ArgKw: a.kw.emplace_back(arg->name, eval(arg->a, env)); break;
             case NK::ArgStar: {
                 Value v = eval(arg->a, env);
@@ -1606,6 +1837,58 @@ void Interp::buildArgs(Node* call, const EnvRef& env, Args& a) {
 }
 
 Value Interp::evalCall(Node* e, const EnvRef& env) {
+    Node* callee = e->a;
+    if (callee->k == NK::Name) {
+        Value f;
+        if (const Value* p = peek(*this, callee, env)) f = *p;     // kopia: funkcja żyje do końca wywołania
+        else f = lookup(callee->name, env, callee);
+        if (isKind(f, Kind::Function)) {
+            auto* fo = as<FunctionObj>(f);
+            if (plainArgs(e) && e->list.size() == fo->decl->params.size() && plainFunction(fo)) return callSimple(fo, e, env, nullptr);
+        }
+        ArgsLease a;
+        buildArgs(e, env, *a.a);
+        curLine = e->line;
+        return call(f, *a.a);
+    }
+    static const int superName = intern("super");
+    if (callee->k == NK::Attr && !(callee->a->k == NK::Call && callee->a->a->k == NK::Name && callee->a->a->name == superName)) {
+        Value obj = eval(callee->a, env);
+        if (obj.isObj()) {
+            Kind k = obj.o->kind;
+            if (k == Kind::Instance) {
+                auto* inst = as<InstanceObj>(obj);
+                const Value* m = inst->field(callee->name) ? nullptr : inst->cls->lookup(callee->name);
+                if (m && isKind(*m, Kind::Function)) {
+                    Value keep = *m;
+                    auto* fo = as<FunctionObj>(keep);
+                    if (fo->decl->isMethod && plainArgs(e) && e->list.size() + 1 == fo->decl->params.size() && plainFunction(fo) &&
+                        bindingsOk(classBindings(inst->cls), fo->decl))
+                        return callSimple(fo, e, env, &obj, inst->cls->anyAccess ? callee->name : -1);
+                }
+            } else if (k == Kind::List || k == Kind::Dict || k == Kind::Str || k == Kind::Set || k == Kind::Tuple) {
+                if (e->cacheKind != (uint8_t)k + 1) {
+                    NativeFn fn;
+                    if (builtinMethod(obj, callee->name, fn)) { e->cfn = (void (*)())fn; e->cacheKind = (uint8_t)k + 1; }
+                }
+                if (e->cacheKind == (uint8_t)k + 1) {
+                    ArgsLease a;
+                    buildArgs(e, env, *a.a);
+                    curLine = e->line;
+                    return ((NativeFn)e->cfn)(*this, obj, *a.a);
+                }
+            }
+        }
+        if (callee->flag && obj.isNone()) return Value();
+        ArgsLease a;
+        buildArgs(e, env, *a.a);
+        curLine = e->line;
+        return callMethod(obj, callee->name, *a.a);
+    }
+    return evalCallSlow(e, env);
+}
+
+AX_NOINLINE Value Interp::evalCallSlow(Node* e, const EnvRef& env) {
     Node* callee = e->a;
     static int superName = N("super");
     // super().metoda(...)
@@ -1677,6 +1960,7 @@ Value Interp::callMethod(const Value& obj, int name, Args& a) {
                 if (Value* fv = inst->field(name)) return call(*fv, a);
                 if (const Value* m = inst->cls->lookup(name)) {
                     if (isKind(*m, Kind::Property)) { Value pv = getAttr(obj, name); return call(pv, a); }
+                    if (isKind(*m, Kind::Function)) checkNeeds(as<FunctionObj>(*m)->decl);
                     if (isKind(*m, Kind::Function))
                         return callFunction(as<FunctionObj>(*m), a, as<FunctionObj>(*m)->decl->isMethod ? &obj : nullptr);
                     if (isKind(*m, Kind::Builtin)) return as<BuiltinObj>(*m)->fn(*this, obj, a);
@@ -1720,11 +2004,13 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
                     if (isKind(*m, Kind::Property)) {
                         Args a;
                         Value self = obj;
+                        checkNeeds(as<FunctionObj>(as<PropertyObj>(*m)->getter)->decl);
                         out = callFunction(as<FunctionObj>(as<PropertyObj>(*m)->getter), a, &self);
                         return true;
                     }
+                    if (isKind(*m, Kind::Function)) checkNeeds(as<FunctionObj>(*m)->decl);
                     if ((isKind(*m, Kind::Function) && as<FunctionObj>(*m)->decl->isMethod) || isKind(*m, Kind::Builtin))
-                        out = Value::obj(std::make_shared<BoundMethodObj>(obj, *m));
+                        out = Value::obj(makeObj<BoundMethodObj>(obj, *m));
                     else out = *m;
                     return true;
                 }
@@ -1742,8 +2028,19 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
             case Kind::Module: {
                 auto* m = as<ModuleObj>(obj);
                 auto it = m->natives.find(name);
-                if (it != m->natives.end()) { out = it->second; return true; }
-                if (m->env) if (Var* v = m->env->find(name)) { out = v->v; return true; }
+                if (it != m->natives.end()) {
+                    out = it->second;
+                    if (isKind(out, Kind::Builtin)) {
+                        uint8_t nd = as<BuiltinObj>(out)->needs;
+                        if (nd & ~callerNeeds()) needsError(nd, m->name + "." + nameOf(name));
+                    }
+                    return true;
+                }
+                if (m->env) if (Var* v = m->env->find(name)) {
+                    out = v->v;
+                    if (isKind(out, Kind::Function)) checkNeeds(as<FunctionObj>(out)->decl);
+                    return true;
+                }
                 if (name == nameAttr) { out = mkStr(m->name); return true; }
                 break;
             }
@@ -1788,8 +2085,8 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
     }
     NativeFn fn;
     if (builtinMethod(obj, name, fn)) {
-        auto b = std::make_shared<BuiltinObj>(nameOf(name), fn);
-        out = Value::obj(std::make_shared<BoundMethodObj>(obj, Value::obj(b)));
+        auto b = makeObj<BuiltinObj>(nameOf(name), fn);
+        out = Value::obj(makeObj<BoundMethodObj>(obj, Value::obj(b)));
         return true;
     }
     if (!extensions.empty()) {   // metody rozszerzające (metody własne typu mają pierwszeństwo)
@@ -1802,7 +2099,7 @@ bool Interp::tryGetAttr(const Value& obj, int name, Value& out) {
         }
         if (it != extensions.end()) {
             auto m = it->second.find(name);
-            if (m != it->second.end()) { out = Value::obj(std::make_shared<BoundMethodObj>(obj, m->second)); return true; }
+            if (m != it->second.end()) { out = Value::obj(makeObj<BoundMethodObj>(obj, m->second)); return true; }
         }
     }
     return false;
@@ -1835,7 +2132,7 @@ Value Interp::getAttr(const Value& obj, int name) {
             for (int i = 0; qnames[i]; i++) {
                 if (name == intern(qnames[i])) {
                     // metoda związana: wywołanie przekierowujemy przez callMethod
-                    auto b = std::make_shared<BuiltinObj>(qnames[i], [](Interp& I, Value self, Args& a) -> Value {
+                    auto b = makeObj<BuiltinObj>(qnames[i], [](Interp& I, Value self, Args& a) -> Value {
                         auto* t = as<TupleObj>(self);
                         bool found = false;
                         Value r = I.queryMethod(t->items[0], (int)t->items[1].i, a, found);
@@ -1874,6 +2171,7 @@ void Interp::setAttr(const Value& obj, int name, const Value& v) {
                     Args a;
                     a.pos.push_back(v);
                     Value self = obj;
+                    checkNeeds(as<FunctionObj>(p->setter)->decl);
                     callFunction(as<FunctionObj>(p->setter), a, &self);
                     return;
                 }
@@ -1883,6 +2181,7 @@ void Interp::setAttr(const Value& obj, int name, const Value& v) {
         Value val = v;
         for (auto& f : c->fields) {
             if (f.name != name) continue;
+            if (!f.readonly && f.type && coerceFast(val, f.type)) break;
             if (f.readonly && !isCtorContext(c))
                 raise("AttributeError", "pole '" + nameOf(name) + "' jest tylko do odczytu (readonly) — można je ustawić tylko w konstruktorze");
             if (f.type) val = coerce(v, f.type, classTypeEnv(c), nameOf(name).c_str());
@@ -1994,7 +2293,7 @@ Value Interp::getItem(const Value& obj, const Value& key) {
 
 Value Interp::getSlice(const Value& obj, const Value& lo, const Value& hi, const Value& stepV) {
     if (isKind(obj, Kind::Matrix)) {
-        auto sl = std::make_shared<SliceObj>();
+        auto sl = makeObj<SliceObj>();
         sl->lo = lo; sl->hi = hi; sl->step = stepV;
         return matrixGetItem(*this, obj, Value::obj(sl));
     }
@@ -2062,6 +2361,7 @@ void Interp::setItem(const Value& obj, const Value& key, const Value& v) {
     }
     if (isKind(obj, Kind::Dict)) {
         auto* d = as<DictObj>(obj);
+        if (!d->keyT && !d->valT) { d->set(key, v); return; }
         checkElem(d->keyT, key, "klucz Dict");
         hashValue(key);
         d->set(key, checkElem(d->valT, v, "wartość Dict"));
@@ -2266,7 +2566,7 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
         }
         if (ka == Kind::Set && isKind(b, Kind::Set) && (op == OP_BOR || op == OP_BAND || op == OP_SUB || op == OP_BXOR)) {
             auto* x = &as<SetObj>(a)->d; auto* y = &as<SetObj>(b)->d;
-            auto r = std::make_shared<SetObj>();
+            auto r = makeObj<SetObj>();
             if (op == OP_BOR) { x->each([&](const Value& k, const Value&) { r->d.set(k, Value()); }); y->each([&](const Value& k, const Value&) { r->d.set(k, Value()); }); }
             if (op == OP_BAND) x->each([&](const Value& k, const Value&) { if (y->find(k)) r->d.set(k, Value()); });
             if (op == OP_SUB) x->each([&](const Value& k, const Value&) { if (!y->find(k)) r->d.set(k, Value()); });
@@ -2277,7 +2577,7 @@ Value Interp::binop(int op, const Value& a, const Value& b, bool inplace) {
             return Value::obj(r);
         }
         if (ka == Kind::Dict && isKind(b, Kind::Dict) && op == OP_BOR) {
-            auto r = std::make_shared<DictObj>();
+            auto r = makeObj<DictObj>();
             as<DictObj>(a)->each([&](const Value& k, const Value& v) { r->set(k, v); });
             as<DictObj>(b)->each([&](const Value& k, const Value& v) { r->set(k, v); });
             return Value::obj(r);
@@ -2507,6 +2807,21 @@ static bool intRange(const std::string& n, int64_t& lo, int64_t& hi, bool& isUns
 bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* conv) {
     if (!t) return true;
     if (t->optional && v.isNone()) return true;
+    if (t->code == TC_UNKNOWN) typeCodeOf(t);
+    if (t->code == TC_NAMED) {
+        for (Env* e = env.get(); e; e = e->parent.get()) {
+            Var* var = e->find(t->id);
+            if (!var) continue;
+            if (isKind(var->v, Kind::Class)) return isInstance(v, as<ClassObj>(var->v));
+            if (!isKind(var->v, Kind::TypeAlias)) return true;
+            auto* al = as<TypeAliasObj>(var->v);
+            Value c = v;
+            if (coerceFast(c, al->type)) { if (conv) *conv = c; return true; }
+            Value keep = var->v;      // alias żyje przez całe sprawdzanie
+            return checkType(v, al->type, al->env ? al->env : env, conv);
+        }
+        return true;   // parametr generyczny (T) lub typ nieznany
+    }
     if (!t->alts.empty()) {
         for (TypeNode* a : t->alts) if (checkType(v, a, env, conv)) return true;
         return false;
@@ -2554,7 +2869,7 @@ bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* co
         for (auto& x : l->items) if (!checkType(x, t->args[0], env, nullptr)) return false;
         // xs: List<int> = [1, 2] — lista dynamiczna staje się listą typowaną
         if (conv && n == "List" && canonType(t->args[0], env) != "any")
-            l->elem = makeTag(Value::obj(std::make_shared<TypeAliasObj>("", t->args[0], env)));
+            l->elem = makeTag(Value::obj(makeObj<TypeAliasObj>("", t->args[0], env)));
         return true;
     }
     if (n == "set" || n == "Set") {
@@ -2565,7 +2880,7 @@ bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* co
         bool ok = true;
         st->d.each([&](const Value& k, const Value&) { if (ok && !checkType(k, t->args[0], env, nullptr)) ok = false; });
         if (ok && conv && n == "Set" && canonType(t->args[0], env) != "any")
-            st->elem = makeTag(Value::obj(std::make_shared<TypeAliasObj>("", t->args[0], env)));
+            st->elem = makeTag(Value::obj(makeObj<TypeAliasObj>("", t->args[0], env)));
         return ok;
     }
     if (n == "dict" || n == "Dict") {
@@ -2579,8 +2894,8 @@ bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* co
             if (ok && (!checkType(k, t->args[0], env, nullptr) || !checkType(x, t->args[1], env, nullptr))) ok = false;
         });
         if (ok && conv && n == "Dict" && (canonType(t->args[0], env) != "any" || canonType(t->args[1], env) != "any")) {
-            d->keyT = makeTag(Value::obj(std::make_shared<TypeAliasObj>("", t->args[0], env)));
-            d->valT = makeTag(Value::obj(std::make_shared<TypeAliasObj>("", t->args[1], env)));
+            d->keyT = makeTag(Value::obj(makeObj<TypeAliasObj>("", t->args[0], env)));
+            d->valT = makeTag(Value::obj(makeObj<TypeAliasObj>("", t->args[1], env)));
         }
         return ok;
     }
@@ -2679,7 +2994,7 @@ Value Interp::zeroValue(TypeNode* t) {
     if (n == "str") return mkStr("");
     if (n == "list") return mkList();
     if (n == "dict") return mkDict();
-    if (n == "set") return Value::obj(std::make_shared<SetObj>());
+    if (n == "set") return Value::obj(makeObj<SetObj>());
     if (n == "tuple") return mkTuple();
     return Value();
 }
@@ -2694,6 +3009,16 @@ EnvRef Interp::makeModuleEnv(const std::string& file, ModuleObj* mod) {
 
 Value Interp::runModuleSource(const std::string& src, const std::string& file, const EnvRef& env) {
     Node* prog = loadProgram(src, file, replMode && file == "<repl>");
+    CheckOptions opt;
+    if (file == "<repl>" || file == "<exec>") {
+        opt.topNeeds = callerNeeds();
+        opt.outer = [&](int name) -> const FuncDecl* {
+            for (Env* e = env.get(); e; e = e->parent.get())
+                if (Var* v = e->find(name)) return isKind(v->v, Kind::Function) ? as<FunctionObj>(v->v)->decl : nullptr;
+            return nullptr;
+        };
+    }
+    enforceChecks(prog, file, opt);
     if (coverage) coverageCollect(*this, prog, file);
     const std::string* savedFile = curFile;
     int savedLine = curLine;
@@ -2733,6 +3058,60 @@ static std::string dirOf(const std::string& p) {
     return s == std::string::npos ? "." : p.substr(0, s);
 }
 
+void Interp::needsError(uint8_t needs, const std::string& what) {
+    const std::string who = frames.empty() ? "" : frames.back().fn->decl->name;
+    raise("NeedsError", "funkcja '" + who + "' używa '" + what + "', więc musi to deklarować — dopisz: needs " + needNames(needs & ~callerNeeds()));
+}
+
+// oznacza funkcje modułu natywnego zależnościami (nativeNeeds), sprawdzanymi przy odczycie atrybutu
+static void tagNativeNeeds(const std::string& name, const Value& mod) {
+    if (!isKind(mod, Kind::Module)) return;
+    for (auto& n : as<ModuleObj>(mod)->natives) {
+        if (isKind(n.second, Kind::Builtin)) as<BuiltinObj>(n.second)->needs = nativeNeeds(name, nameOf(n.first));
+        else if (isKind(n.second, Kind::Module)) tagNativeNeeds(name + "." + nameOf(n.first), n.second);
+    }
+}
+
+bool Interp::findModule(const std::string& dotted, int level, const std::string* fromFile, std::string& path, std::string& src) {
+    std::string baseDir;
+    if (level > 0) {
+        baseDir = dirOf(fromFile ? *fromFile : scriptDir + "/x");
+        for (int i = 1; i < level; i++) baseDir = dirOf(baseDir);
+    }
+    std::string rel = dotted;
+    for (auto& ch : rel) if (ch == '.') ch = '/';
+    // pakiet projektu (axiom.toml): import pakiet -> plik wejściowy, import pakiet.x -> src/x.ax pakietu
+    if (level == 0 && !packages.empty()) {
+        size_t dot = dotted.find('.');
+        auto it = packages.find(dotted.substr(0, dot));
+        if (it != packages.end()) {
+            std::vector<std::string> files;
+            if (dot == std::string::npos) files.push_back(it->second.first);
+            else {
+                std::string sub = rel.substr(dot + 1);
+                for (const char* pat : {".ax", "/module.ax", ".axc", "/module.axc"}) files.push_back(it->second.second + "/" + sub + pat);
+            }
+            for (auto& f : files) if (!f.empty() && readFile(f, src)) { path = f; return true; }
+            return false;
+        }
+    }
+    std::vector<std::string> dirs;
+    if (level > 0) dirs.push_back(baseDir);
+    else {
+        if (fromFile) dirs.push_back(dirOf(*fromFile));
+        dirs.push_back(scriptDir);
+        for (auto& p : searchPaths) dirs.push_back(p);
+    }
+    for (auto& d : dirs) {
+        for (const char* pat : {".ax", "/module.ax", ".axc", "/module.axc"}) {
+            path = d + "/" + rel + pat;
+            if (rel.empty()) { if (pat[0] != '/') continue; path = d + pat; }
+            if (readFile(path, src)) return true;
+        }
+    }
+    return false;
+}
+
 Value Interp::importModule(const std::string& dotted, int level) {
     std::string baseDir;
     std::string key = dotted;
@@ -2746,77 +3125,33 @@ Value Interp::importModule(const std::string& dotted, int level) {
     if (level == 0) {
         Value nat = nativeModule(dotted);
         if (nat.isNone()) nat = stdlib2Module(*this, dotted);
-        if (!nat.isNone()) { extendNativeModule(*this, dotted, nat); modules[key] = nat; return nat; }
+        if (!nat.isNone()) { extendNativeModule(*this, dotted, nat); tagNativeNeeds(dotted, nat); modules[key] = nat; return nat; }
     }
-    std::string rel = dotted;
-    for (auto& ch : rel) if (ch == '.') ch = '/';
-    // pakiet projektu (axiom.toml): import pakiet -> plik wejściowy, import pakiet.x -> src/x.ax pakietu
-    std::vector<std::string> pkgFiles;
-    if (level == 0 && !packages.empty()) {
-        size_t dot = dotted.find('.');
-        auto it = packages.find(dotted.substr(0, dot));
-        if (it != packages.end()) {
-            if (dot == std::string::npos) pkgFiles.push_back(it->second.first);
-            else {
-                std::string sub = rel.substr(dot + 1);
-                for (const char* pat : {".ax", "/module.ax", ".axc", "/module.axc"}) pkgFiles.push_back(it->second.second + "/" + sub + pat);
-            }
-        }
+    std::string path, src;
+    if (!findModule(dotted, level, curFile, path, src)) {
+        if (level == 0 && packages.count(dotted.substr(0, dotted.find('.'))))
+            raise("ImportError", "pakiet '" + dotted.substr(0, dotted.find('.')) + "' nie zawiera modułu '" + dotted + "' (sprawdź axiom.toml / axiom install)");
+        raise("ImportError", "nie znaleziono modułu '" + std::string(level ? std::string(level, '.') : "") + dotted + "'");
     }
-    for (auto& path : pkgFiles) {
-        std::string src;
-        if (path.empty() || !readFile(path, src)) continue;
-        auto mod = std::make_shared<ModuleObj>(dotted);
-        mod->env = makeModuleEnv(path, mod.get());
-        Value mv = Value::obj(mod);
-        modules[key] = mv;
-        try {
-            runModuleSource(src, path, mod->env);
-        } catch (SyntaxError& se) {
-            modules.erase(key);
-            raise("SyntaxError", se.file + ":" + std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + se.what());
-        } catch (...) {
-            modules.erase(key);
-            throw;
-        }
-        return mv;
+    auto mod = makeObj<ModuleObj>(dotted.empty() ? dirOf(path) : dotted);
+    mod->env = makeModuleEnv(path, mod.get());
+    Value mv = Value::obj(mod);
+    modules[key] = mv;
+    const size_t floor = needsFloor;
+    needsFloor = frames.size();        // kod modułu nie należy do funkcji, która go importuje
+    try {
+        runModuleSource(src, path, mod->env);
+    } catch (SyntaxError& se) {
+        needsFloor = floor;
+        modules.erase(key);
+        raise("SyntaxError", se.kind.empty() ? se.file + ":" + std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + se.what() : se.report());
+    } catch (...) {
+        needsFloor = floor;
+        modules.erase(key);
+        throw;
     }
-    if (!pkgFiles.empty()) raise("ImportError", "pakiet '" + dotted.substr(0, dotted.find('.')) + "' nie zawiera modułu '" + dotted + "' (sprawdź axiom.toml / axiom install)");
-    std::vector<std::string> dirs;
-    if (level > 0) dirs.push_back(baseDir);
-    else {
-        if (curFile) dirs.push_back(dirOf(*curFile));
-        dirs.push_back(scriptDir);
-        for (auto& p : searchPaths) dirs.push_back(p);
-    }
-    for (auto& d : dirs) {
-        for (const char* pat : {".ax", "/module.ax", ".axc", "/module.axc"}) {
-            std::string path = d + "/" + rel + pat;
-            if (rel.empty()) { if (pat[0] != '/') continue; path = d + pat; }
-            std::string src;
-            if (!readFile(path, src)) continue;
-            auto mod = std::make_shared<ModuleObj>(dotted.empty() ? dirOf(path) : dotted);
-            mod->env = makeModuleEnv(path, mod.get());
-            Value mv = Value::obj(mod);
-            modules[key] = mv;
-            try {
-                runModuleSource(src, path, mod->env);
-            } catch (SyntaxError& se) {
-                modules.erase(key);
-                raise("SyntaxError", se.file + ":" + std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + se.what());
-            } catch (...) {
-                modules.erase(key);
-                throw;
-            }
-            return mv;
-        }
-        // katalog bez module.ax = pakiet przestrzeni nazw
-        if (!rel.empty()) {
-            std::FILE* probe = openFileUtf8(d + "/" + rel + "/.", "rb");
-            (void)probe;
-        }
-    }
-    raise("ImportError", "nie znaleziono modułu '" + std::string(level ? std::string(level, '.') : "") + dotted + "'");
+    needsFloor = floor;
+    return mv;
 }
 
 void Interp::execImport(Node* s, const EnvRef& env) {
@@ -2836,7 +3171,7 @@ void Interp::execImport(Node* s, const EnvRef& env) {
     Value top;
     try { top = importModule(first, 0); }
     catch (AxThrow&) {
-        auto pkg = std::make_shared<ModuleObj>(first);
+        auto pkg = makeObj<ModuleObj>(first);
         pkg->env = newEnv(builtins, true);
         top = Value::obj(pkg);
         modules[first] = top;
@@ -2888,7 +3223,7 @@ int Interp::runFile(const std::string& path) {
         return 2;
     }
     scriptDir = dirOf(path);
-    auto mod = std::make_shared<ModuleObj>("__main__");
+    auto mod = makeObj<ModuleObj>("__main__");
     mod->env = makeModuleEnv(path, mod.get());
     modules["__main__"] = Value::obj(mod);
     mod->env->define(N("__name__"), mkStr("__main__"));
@@ -2919,7 +3254,7 @@ int Interp::runFile(const std::string& path) {
         return 1;
     } catch (SyntaxError& se) {
         std::fflush(stdout);
-        std::fprintf(stderr, "%s:%d:%d: %s: %s\n", se.file.c_str(), se.line, se.col, tr("błąd składni").c_str(), tr(se.what()).c_str());
+        std::fprintf(stderr, "%s\n", se.report().c_str());
         return 1;
     }
     std::fflush(stdout);
@@ -2965,7 +3300,7 @@ int Interp::runTests(const std::vector<std::string>& files, const std::string& f
         }
         scriptDir = dirOf(path);
         pendingTests.clear();
-        auto mod = std::make_shared<ModuleObj>("__test__");
+        auto mod = makeObj<ModuleObj>("__test__");
         mod->env = makeModuleEnv(path, mod.get());
         mod->env->define(N("__name__"), mkStr("__test__"));
         try {
@@ -2977,7 +3312,7 @@ int Interp::runTests(const std::vector<std::string>& files, const std::string& f
             errors++;
             continue;
         } catch (SyntaxError& se) {
-            std::string m = std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + tr("błąd składni") + ": " + tr(se.what());
+            std::string m = se.kind.empty() ? std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + tr("błąd składni") + ": " + tr(se.what()) : se.report();
             std::printf("  %s %s\n", L("BŁĄD", "FAIL"), m.c_str());
             results.push_back({path, "<module>", m, 0, false});
             errors++;
@@ -2993,12 +3328,12 @@ int Interp::runTests(const std::vector<std::string>& files, const std::string& f
             std::string err;
             curFile = t.file;
             try {
-                Sig r = execBlock(t.node->a, t.env, true);
-                (void)r;
+                if (t.node->fn) err = runProperty(t.node, t.env, name, path);
+                else execBlock(t.node->a, t.env, true);
             } catch (AxThrow& e) {
                 err = formatException(e.exc);
             } catch (SyntaxError& se) {
-                err = tr("błąd składni") + ": " + tr(se.what());
+                err = se.kind.empty() ? tr("błąd składni") + ": " + tr(se.what()) : se.report();
             }
             frames.clear();
             handling.clear();

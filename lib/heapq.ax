@@ -1,6 +1,6 @@
 ## Moduł `heapq` — kopiec binarny (kolejka priorytetowa) na zwykłej liście; najmniejszy element to `kopiec[0]`.
 
-fun _w_gore(h: list, i: int) {
+fun _w_gore(mut h: list, i: int) {
     x = h[i];
     while i > 0 {
         rodzic = (i - 1) // 2;
@@ -11,7 +11,7 @@ fun _w_gore(h: list, i: int) {
     h[i] = x;
 }
 
-fun _w_dol(h: list, i: int) {
+fun _w_dol(mut h: list, i: int) {
     n = len(h);
     x = h[i];
     while true {
@@ -26,10 +26,10 @@ fun _w_dol(h: list, i: int) {
 }
 
 ## Dodaje element do kopca.
-fun heappush(h: list, x) { h.append(x); _w_gore(h, len(h) - 1); }
+fun heappush(mut h: list, x) { h.append(x); _w_gore(h, len(h) - 1); }
 
 ## Zdejmuje i zwraca najmniejszy element.
-fun heappop(h: list) {
+fun heappop(mut h: list) {
     if not h { raise IndexError("heappop() z pustego kopca"); }
     ostatni = h.pop();
     if not h { return ostatni; }
@@ -40,19 +40,19 @@ fun heappop(h: list) {
 }
 
 ## Przekształca listę w kopiec (w miejscu).
-fun heapify(h: list) {
+fun heapify(mut h: list) {
     i = len(h) // 2 - 1;
     while i >= 0 { _w_dol(h, i); i -= 1; }
 }
 
 ## Dodaje `x`, a potem zdejmuje najmniejszy element (szybsze niż push + pop).
-fun heappushpop(h: list, x) {
+fun heappushpop(mut h: list, x) {
     if h and h[0] < x { (x, h[0]) = (h[0], x); _w_dol(h, 0); }
     return x;
 }
 
 ## Zdejmuje najmniejszy element i dodaje `x`.
-fun heapreplace(h: list, x) {
+fun heapreplace(mut h: list, x) {
     if not h { raise IndexError("heapreplace() na pustym kopcu"); }
     wynik = h[0];
     h[0] = x;

@@ -758,7 +758,7 @@ Value plHold(Interp&, Value, Args&) { return Value(); }   // serie zawsze się d
 
 Value plotModule(Interp& I) {
     (void)I;
-    auto m = std::make_shared<ModuleObj>("wykres");
+    auto m = makeObj<ModuleObj>("wykres");
     std::pair<const char*, NativeFn> fns[] = {
         {"plot", plPlot}, {"scatter", plScatter}, {"bar", plBar}, {"hist", plHist}, {"title", plTitle}, {"xlabel", plXlabel},
         {"ylabel", plYlabel}, {"suptitle", plSuptitle}, {"legend", plLegend}, {"grid", plGrid}, {"xlim", plXlim}, {"ylim", plYlim},

@@ -1,0 +1,14 @@
+../lib/tempfile.ax
+  gettempdir                       fs, env
+  _nazwa                           fs, env
+  mkstemp                          fs, env
+  mkdtemp                          fs, env
+  TemporaryDirectory.con           fs, env
+  TemporaryDirectory.__exit__      fs
+  TemporaryDirectory.cleanup       fs
+  NamedTemporaryFile.con           fs, env
+  NamedTemporaryFile.read          fs
+  NamedTemporaryFile.close         fs
+  NamedTemporaryFile.__exit__      fs
+  razem: fs, env
+[exit 0]

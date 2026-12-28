@@ -23,17 +23,17 @@ static int lastSegment(const std::string& n) {
 
 Value Interp::anyType() {
     static TypeNode* anyNode = namedType("any");
-    static Value v = Value::obj(std::make_shared<TypeAliasObj>("any", anyNode, builtins));
+    static Value v = Value::obj(makeObj<TypeAliasObj>("any", anyNode, builtins));
     return v;
 }
 
 // Typ jako wartość powiązania (TypeAlias) dla klasy znanej w czasie wykonania.
 Value Interp::aliasForClass(ClassObj* c, const Ref& ref) {
     if (c->flavor == ClassFlavor::Builtin && builtins->find(intern(c->name)))
-        return Value::obj(std::make_shared<TypeAliasObj>(c->name, namedType(c->name), builtins));
+        return Value::obj(makeObj<TypeAliasObj>(c->name, namedType(c->name), builtins));
     EnvRef e = newEnv(builtins, false);
     e->define(intern(c->name), Value::obj(ref));
-    return Value::obj(std::make_shared<TypeAliasObj>(c->name, namedType(c->name), e));
+    return Value::obj(makeObj<TypeAliasObj>(c->name, namedType(c->name), e));
 }
 
 static const char* collectionName(const std::string& n) {
@@ -209,7 +209,7 @@ static Value typedCollectionCtor(Interp& I, Value self, Args& a) {
 Value Interp::specialize(const Value& target, const std::vector<TypeNode*>& targs, const EnvRef& env) {
     std::vector<Value> binds;
     for (size_t i = 0; i < targs.size(); i++)
-        binds.push_back(Value::obj(std::make_shared<TypeAliasObj>(canonType(targs[i], env), targs[i], env)));
+        binds.push_back(Value::obj(makeObj<TypeAliasObj>(canonType(targs[i], env), targs[i], env)));
     return specializeBound(target, binds);
 }
 
@@ -232,13 +232,13 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
         auto* c = as<ClassObj>(target);
         auto it = c->specs.find(key);
         if (it != c->specs.end()) return it->second;
-        std::shared_ptr<ClassObj> spec;
+        Ptr<ClassObj> spec;
         if (c->flavor == ClassFlavor::Builtin) {
             const char* cn = collectionName(c->name);
             if (!cn || std::string(cn) == "Tuple") raise("TypeError", "typ '" + c->name + "' nie jest generyczny");
             std::vector<int> params = std::string(cn) == "Dict" ? std::vector<int>{intern("K"), intern("V")} : std::vector<int>{intern("T")};
             if (targs.size() != params.size()) arityError(cn, params.size());
-            spec = std::make_shared<ClassObj>(std::string(cn) + "<" + shown + ">");
+            spec = makeObj<ClassObj>(std::string(cn) + "<" + shown + ">");
             spec->flavor = ClassFlavor::Builtin;
             spec->ctor = typedCollectionCtor;
             for (size_t i = 0; i < params.size(); i++) spec->typeBindings.emplace_back(params[i], binds[i]);
@@ -248,7 +248,7 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
             if (targs.size() != c->typeParams.size()) arityError(c->name, c->typeParams.size());
             for (size_t i = 0; i < targs.size(); i++)
                 checkConstraint(c->name + "<" + key + ">", c->typeParams[i], c->typeConstraints[i], c->defEnv, binds[i]);
-            spec = std::make_shared<ClassObj>(c->name + "<" + shown + ">");
+            spec = makeObj<ClassObj>(c->name + "<" + shown + ">");
             spec->flavor = c->flavor;
             spec->fields = c->fields;
             spec->defEnv = c->defEnv;
@@ -271,7 +271,7 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
         FuncDecl* d = f->decl;
         if (d->typeParams.empty()) raise("TypeError", "funkcja '" + d->name + "' nie jest generyczna");
         if (targs.size() != d->typeParams.size()) arityError(d->name, d->typeParams.size());
-        auto nf = std::make_shared<FunctionObj>(d, f->closure);
+        auto nf = makeObj<FunctionObj>(d, f->closure);
         nf->owner = f->owner;
         for (size_t i = 0; i < targs.size(); i++) {
             checkConstraint(d->name + "<" + key + ">", d->typeParams[i], d->typeConstraints[i], f->closure, binds[i]);
@@ -282,7 +282,7 @@ Value Interp::specializeBound(const Value& target, const std::vector<Value>& bin
     if (isKind(target, Kind::BoundMethod)) {
         auto* bm = as<BoundMethodObj>(target);
         if (isKind(bm->fn, Kind::Function))
-            return Value::obj(std::make_shared<BoundMethodObj>(bm->self, specializeBound(bm->fn, binds)));
+            return Value::obj(makeObj<BoundMethodObj>(bm->self, specializeBound(bm->fn, binds)));
     }
     // funkcje wbudowane (np. tensor.rand<f32>) — argumenty typu są w etapie 1 ignorowane
     return target;
@@ -317,7 +317,7 @@ static Value inferFrom(Interp& I, int param, const std::vector<Value>& samples) 
     if (allNum && anyFloat && !allBool) {   // liczby zmiennoprzecinkowe: nazwa f64 (jak w deklaracjach)
         auto* t = new TypeNode();
         t->name = "f64";
-        return Value::obj(std::make_shared<TypeAliasObj>("f64", t, I.builtins));
+        return Value::obj(makeObj<TypeAliasObj>("f64", t, I.builtins));
     }
     if (allNum) return I.aliasForClass(I.cls(allBool ? "bool" : "int"), nullptr);
     ClassObj* first = I.typeOf(*vals[0]);
@@ -364,7 +364,7 @@ void Interp::bindFunctionTypes(FunctionObj* f, std::vector<Value>& pos, Args& a,
                 auto* l = as<ListObj>(*argFor[i]);
                 if (l->elem && l->elem->canon != "any") {   // List<int> przekazana jako List<T>
                     samples.clear();
-                    Value al = Value::obj(std::make_shared<TypeAliasObj>(l->elem->canon, l->elem->type, l->elem->env));
+                    Value al = Value::obj(makeObj<TypeAliasObj>(l->elem->canon, l->elem->type, l->elem->env));
                     env->define(T, al);
                     goto next;
                 }
@@ -448,15 +448,15 @@ bool Interp::thisMember(Env* e, int name, Value& out) {
             return true;
         }
         if ((isKind(*m, Kind::Function) && as<FunctionObj>(*m)->decl->isMethod) || isKind(*m, Kind::Builtin))
-            out = Value::obj(std::make_shared<BoundMethodObj>(*self, *m));
+            out = Value::obj(makeObj<BoundMethodObj>(*self, *m));
         else out = *m;
         return true;
     }
     if (Value* b = backing(*self)) {   // class X(list): metody typu wbudowanego bez this.
         NativeFn fn;
         if (builtinMethod(*b, name, fn)) {
-            auto bf = std::make_shared<BuiltinObj>(nameOf(name), fn);
-            out = Value::obj(std::make_shared<BoundMethodObj>(*b, Value::obj(bf)));
+            auto bf = makeObj<BuiltinObj>(nameOf(name), fn);
+            out = Value::obj(makeObj<BoundMethodObj>(*b, Value::obj(bf)));
             return true;
         }
     }
@@ -475,12 +475,12 @@ Value Interp::classMember(ClassObj* c, const Value& m) {
         if (it != c->specs.end()) return it->second;
         EnvRef e = newEnv(f->closure, false);
         for (auto& b : classBindings(c)) e->define(b.first, b.second);
-        auto nf = std::make_shared<FunctionObj>(f->decl, e);
+        auto nf = makeObj<FunctionObj>(f->decl, e);
         nf->owner = f->owner;
         nf->typeBindings = f->typeBindings;
         for (auto& ov : f->overloads) {
             auto* of = as<FunctionObj>(ov);
-            auto g = std::make_shared<FunctionObj>(of->decl, e);
+            auto g = makeObj<FunctionObj>(of->decl, e);
             g->owner = of->owner;
             nf->overloads.push_back(Value::obj(g));
         }
@@ -494,7 +494,7 @@ Value Interp::classMember(ClassObj* c, const Value& m) {
         std::string key = "#variant:" + vc->name;
         auto it = c->specs.find(key);
         if (it != c->specs.end()) return it->second;
-        auto sv = std::make_shared<ClassObj>(vc->name);
+        auto sv = makeObj<ClassObj>(vc->name);
         sv->flavor = ClassFlavor::Variant;
         sv->variantArity = vc->variantArity;
         sv->enumOwner = vc->enumOwner;
@@ -591,7 +591,26 @@ ClassObj* Interp::currentClass() {
     return nullptr;
 }
 
+bool Interp::accessOk(ClassObj* c, int name, ClassObj* from) {
+    // pamięć podręczna (klasa, nazwa, klasa wywołująca); modyfikatory ustala definicja klasy, która zmienia wersję
+    struct Entry { ClassObj* c = nullptr; ClassObj* from = nullptr; int name = -1; uint32_t version = 0; bool ok = false; };
+    static Entry cache[512];
+    Entry& en = cache[(((uintptr_t)c >> 4) ^ ((uintptr_t)from >> 7) ^ (uintptr_t)name * 31) & 511];
+    if (en.c == c && en.from == from && en.name == name && en.version == g_classVersion) return en.ok;
+    bool ok = true;
+    ClassObj* f = from;
+    for (ClassObj* k : c->mro) {
+        auto it = k->memberAccess.find(name);
+        if (it == k->memberAccess.end()) continue;
+        if (f && f->genericBase) f = f->genericBase;
+        ok = it->second == 2 ? f == k : f && (f == k || f->isSubclassOf(k));
+        break;
+    }
+    en = Entry{c, from, name, g_classVersion, ok};
+    return ok;
+}
 void Interp::checkAccess(ClassObj* c, int name, ClassObj* from) {
+    if (accessOk(c, name, from)) return;
     for (ClassObj* k : c->mro) {
         auto it = k->memberAccess.find(name);
         if (it == k->memberAccess.end()) continue;

@@ -21,7 +21,7 @@ fun bez_typow(a, b) { return a + b * 2; }
 print(bez_typow(1, 2), bez_typow(1.5, 2), bez_typow(1, 2.5), jit_status(bez_typow));
 print(bez_typow("a", "b"), "<- teksty: interpreter");
 @jit
-fun lista(xs: List<f64>, k: int) { s = 0.0; for x in xs { s += x; } xs[0] = s; return len(xs) + k; }
+fun lista(mut xs: List<f64>, k: int) { s = 0.0; for x in xs { s += x; } xs[0] = s; return len(xs) + k; }
 dane = [1.0, 2.0, 3.5]; print(lista(dane, 10), dane);
 @jit
 fun dziel(a: int, b: int) { return a // b + a % b; }
@@ -89,7 +89,7 @@ fun pi_rownolegle(n: int) {
 }
 print(f"{pi_rownolegle(2000000):.8f}", jit_status(pi_rownolegle));
 @jit
-fun wypelnij(A: Matrix) { parallel for i in 0 to A.rows - 1 { for j in 0 to A.cols - 1 { A[i, j] = i * 10 + j; } } }
+fun wypelnij(mut A: Matrix) { parallel for i in 0 to A.rows - 1 { for j in 0 to A.cols - 1 { A[i, j] = i * 10 + j; } } }
 M = zeros(3, 4); wypelnij(M); print(M[2, 3], M.sum(), jit_status(wypelnij));
 @jit
 fun maksimum(xs: List<f64>) { m = -1e300; parallel for i in range(0, len(xs)) reduce(max: m) { m = max(m, xs[i]); } return m; }

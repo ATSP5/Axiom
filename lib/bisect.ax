@@ -25,12 +25,12 @@ fun(int) bisect_right(a, x, lo: int = 0, hi: int? = none, key = none) {
 fun(int) bisect(a, x, lo: int = 0, hi: int? = none, key = none) { return bisect_right(a, x, lo, hi, key); }
 
 ## Wstawia `x` do posortowanej listy (przed równymi).
-fun insort_left(a: list, x, key = none) { a.insert(bisect_left(a, x if key is none else key(x), key = key), x); }
+fun insort_left(mut a: list, x, key = none) { a.insert(bisect_left(a, x if key is none else key(x), key = key), x); }
 
 ## Wstawia `x` do posortowanej listy (za równymi).
-fun insort_right(a: list, x, key = none) { a.insert(bisect_right(a, x if key is none else key(x), key = key), x); }
+fun insort_right(mut a: list, x, key = none) { a.insert(bisect_right(a, x if key is none else key(x), key = key), x); }
 
-fun insort(a: list, x, key = none) { insort_right(a, x, key); }
+fun insort(mut a: list, x, key = none) { insort_right(a, x, key); }
 
 test "bisect" {
     a = [1, 2, 4, 4, 7];

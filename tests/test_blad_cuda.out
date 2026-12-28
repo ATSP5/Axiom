@@ -1,0 +1,2 @@
+test_blad_cuda.ax:3:2: błąd GPU: @cuda: Axiom nie ma jeszcze kompilatora GPU, a funkcja nie może po cichu liczyć na CPU — usuń @cuda (interpreter) albo użyj @jit (kod natywny CPU)
+[exit 1]

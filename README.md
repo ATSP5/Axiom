@@ -1,82 +1,178 @@
 # Axiom
 
-Język skryptowy wysokiej wydajności o ergonomii Pythona (JIT/AOT przez LLVM, GPU przez MLIR/CUDA,
-współbieżność wbudowana w język, bezpośrednie FFI do C/C++), w którym **bloki wyznaczają
-nawiasy klamrowe `{ }`**, a **instrukcje kończy średnik `;`** (jak w C#). Wcięcia i nowe linie
-nie mają znaczenia.
+**English** | [Polski](README.pl.md)
+
+A scripting language with Python's ergonomics and C#-style syntax: braces, semicolons, generics, LINQ,
+and built-in matrices. Typed numeric functions marked `@jit` are compiled to native code.
+
+> **Status: early (0.2).** Programs run in a tree-walking interpreter with roughly CPython's speed; only
+> `@jit` / `@aot` / `@parallel` functions run natively. There is no GPU support yet. The syntax may change.
+> Compiler messages are in Polish by default (`--lang=en` switches most of them to English), and so are the
+> specification and the examples.
 
 ```axiom
-fun(str) powitanie(imie: str) {
-    return f"Cześć, {imie}!";
+struct Person { name: str; age: int; }
+
+class Counter {
+    count: int = 0;
+    con(start: int) { this.count = start; }        # constructor
+    met(int) next() { count += 1; return count; }  # fields work without `this.`
 }
 
-class Licznik {
-    ile: i32 = 0;
-    con(start: i32) { this.ile = start; }       # parametr przesłania pole -> this.
-    met(i32) Count() { return ile + 1 }         # typ zwracany w nawiasie, pole bez this.
-    met Reset() { ile = 0; }                    # bez typu zwracanego
+fun(T) largest<T>(items: List<T>) {
+    best = items[0];
+    for x in items { if x > best { best = x; } }
+    return best;
 }
 
-class Box<T> {                                  # generyki jak w C#
-    wartosc: T;
-    con(v: T) { wartosc = v; }
-    met(T) get() { return wartosc; }
-}
+people = [Person("Ann", 34), Person("Bob", 15), Person("Cid", 52)];
+adults = from p in people
+         where p.age >= 18
+         orderby p.name
+         select p.name;
+print(adults.to_list(), largest([3, 9, 4]), Counter(41).next());   # ['Ann', 'Cid'] 9 42
 
-liczby = List<int>();                           # List<T>, Dict<K, V>, Set<T> pilnują typu elementów
-liczby.append(Box<int>(5).get());
+A = mat[2, 1; 1, 3];
+b = mat[3; 5];
+print(solve(A, b));                                # solves A * x = b
 
-dorosli = from o in osoby
-          where o.wiek >= 18
-          orderby o.nazwisko
-          select o.imie;
+async fun fetch(id: int) { return id * 10; }
+tasks = [spawn fetch(i) for i in 1 to 3];
+print(await gather(*tasks));                       # [10, 20, 30]
 
-for imie in dorosli { print(powitanie(imie)); }
+test "largest picks the maximum" { assert(largest([1, 5, 2]) == 5); }
 ```
 
-| Składnia | Znaczenie |
-|---|---|
-| `fun nazwa(...) { }`, `fun(T) nazwa(...) { }` | funkcja (w klasie: statyczna) |
-| `met nazwa(...) { }`, `met(T) nazwa(...) { }` | metoda, obiekt dostępny jako `this`; pola i metody także bez `this.` |
-| `class Box<T>`, `fun f<T: Ograniczenie>(...)` | typy i funkcje generyczne, `Box<int>(5)`, `f<str>(...)` lub wnioskowanie |
-| `List<T>`, `Dict<K, V>`, `Set<T>` | kolekcje z kontrolą typu elementów |
-| `con(...) { }` | konstruktor, bazowy przez `super().con(...)` |
-| `for i in 1 to 10`, `0 to 100 step 5`, `range(0, n)` | zakres domknięty (`to`) albo jak w Pythonie, bez końca (`range`) |
-| `x ^ 2`, `a xor b`, `1 << 20` | potęga (alias `**`), XOR bitowy, przesunięcie bitowe |
-| `private x: T`, `static n = 0`, `readonly id: int`, `prop p: T { get; set; }` | modyfikatory dostępu, pola statyczne, tylko do odczytu, właściwości |
-| `x => x * 2`, `(a, b) => a + b` | lambdy jak w C# (także `lambda x => ...`) |
-| `3 + 4i`, `b"\x00\xff"`, `0 to 1 step 0.25` | liczby zespolone, bajty, zakresy zmiennoprzecinkowe |
-| `test "opis" { assert(...); }` | testy uruchamiane przez `axiom test` |
-| `mat[1, 2; 3, 4]`, `A * B`, `A .* B`, `solve(A, b)` | macierze jak w MATLAB (indeksy od 0), wykresy: `import wykres` |
-| `;` | koniec instrukcji (przed `}` można pominąć) |
+## What it offers
 
-## Szybki start (Windows)
+- **Familiar syntax.** Blocks use `{ }` and statements end with `;`, so indentation has no meaning.
+  Comprehensions, f-strings, keyword arguments and decorators work much as they do in Python.
+- **Types checked at run time.** Annotations, generics with constraints, overloading, properties,
+  `private` / `readonly`, interfaces, records and pattern matching.
+- **Visible dependencies.** A function that reaches the network, a database, files, processes, environment
+  variables or C code must say so: `fun fetch(url: str) needs net { ... }`.
+- **Ownership checked before the program runs.** Parameters are read-only unless marked `mut`; `move` hands a
+  value over, and using it afterwards is an error.
+- **Property tests.** `test "..." (xs: List<int>) { ... }` runs on random data and shrinks a failure to a
+  minimal example.
+- **Numerics built in.** `Matrix` literals, `solve`, decompositions, FFT, ODE solvers, optimization,
+  statistics, and SVG/HTML plots, without extra packages.
+- **Migration tools.** `axiom migrate` converts Python and MATLAB/Octave files and reports the places that
+  need manual work.
+- **Tooling in one executable.** Tests with coverage, formatter, linter, profiler, documentation generator,
+  package manager, language server and debugger.
+- **C interop.** Call C libraries with `extern "C" from "..."` or `import c "header.h"`.
 
-```bat
-build.bat
-bin\axiom.exe examples\hello.ax
-bin\axiom.exe                       :: konsola interaktywna
-```
+## Quick start
 
-Wymagane: Visual Studio 2022/2026 z komponentem „Desktop development with C++”.
-Na Linux/macOS: `cmake -B build && cmake --build build` (wynik: `bin/axiom`).
-
-## Polecenia
+**Windows** (Visual Studio 2022 or 2026 with "Desktop development with C++"):
 
 ```powershell
-bin\axiom.exe plik.ax [arg...]        # uruchomienie skryptu (także: axiom run plik.ax)
-bin\axiom.exe                         # konsola: historia (strzałki), Tab, %time wyrażenie
-bin\axiom.exe check plik.ax           # tylko sprawdzenie składni
-bin\axiom.exe test [plik|katalog]     # bloki test "..." { } (--filter tekst, --junit raport.xml)
-bin\axiom.exe fmt [--check] plik.ax   # formatter (axfmt)
-bin\axiom.exe doc plik.ax -o doc.md   # dokumentacja z komentarzy ## (axdoc)
-bin\axiom.exe migrate skrypt.py       # konwersja z Pythona (z raportem miejsc do poprawy)
-bin\axiom.exe migrate skrypt.m        # konwersja z MATLAB-a / Octave (jw.)
-bin\axiom.exe --lang=en plik.ax       # komunikaty po angielsku (albo AXIOM_LANG=en)
+.\build.bat
+.\bin\axiom.exe --lang=en examples\hello.ax
+.\bin\axiom.exe --lang=en                       # interactive console
 ```
 
-Skrypty interaktywne (np. `examples\zgadywanka.ax`, które używa `input`) uruchamiaj w terminalu,
-bo potrzebują wejścia z klawiatury.
+**Linux and macOS** (CMake 3.16+ and a C++20 compiler):
+
+```sh
+cmake -B build && cmake --build build
+./bin/axiom --lang=en examples/hello.ax
+```
+
+There are no prebuilt binaries yet. Set `AXIOM_LANG=en` to make English the default.
+
+## Checks before running
+
+Every module is checked before its first statement runs. All findings are errors:
+
+```axiom
+import http;
+
+fun load(url: str) needs net { return http.get(url).text; }
+fun report() { return load("https://example.com"); }      # error: add `needs net`
+
+fun add(mut xs: List<int>, x: int) { xs.append(x); }      # may change the caller's list
+fun total(xs: List<int>) { xs.append(0); return sum(xs); } # error: xs is only borrowed, add `mut`
+fun consume(move xs: List<int>) { return len(xs); }
+
+fun demo() {
+    a = [1, 2];
+    consume(move a);
+    return a;                                             # error: a was moved
+}
+```
+
+Dependencies are `net`, `db`, `fs`, `proc`, `env` and `ffi`. `axiom needs file.ax` lists them per function, and
+`axiom check --fix file.ax` adds missing `needs` and `mut`. The checker also rejects passing one object as `mut`
+and as another argument, changing a collection inside the loop that iterates over it, using a closed file or
+freed `ffi` memory, and `ffi.alloc` without `ffi.free`.
+
+It is not a proof of safety. Axiom is dynamically typed, so the checker does not see changes made through an
+alias stored in a field or collection. Methods called on objects of unknown type are checked for `needs` at run
+time (`NeedsError`). Console output, time and random numbers are not tracked.
+
+```axiom
+test "sorting keeps the length" (xs: List<int>) { assert(len(sorted(xs)) == len(xs)); }
+test "division" (a: int, b: int in 1 to 100) where a > b { assert(a // b >= 1); }
+```
+
+`axiom test` runs each property 100 times (`--trials N`). Data are the same on every run; change them with
+`--seed N` or `--seed random`.
+
+## Performance
+
+`@jit` translates a typed function to C++, compiles it with the system compiler (MSVC `cl` or `c++`) and
+caches the result in `.axcache/`. **The machine running the script therefore needs a C++ compiler.** It supports
+`bool`, `int`, `float`, `Matrix`, `List<f64>` and `List<int>`; other functions fall back to the interpreter.
+`jit_status(f)` tells you which one you got.
+
+```axiom
+@jit
+fun(f64) basel(n: int) {
+    s = 0.0;
+    for i in 1 to n { s += 1.0 / (i * i); }
+    return s;
+}
+```
+
+| `basel(5_000_000)` | Time |
+|---|---|
+| Axiom with `@jit` | 4 ms |
+| Axiom interpreter (no `@jit`) | 154–157 ms |
+| CPython 3.14 | 295–296 ms |
+
+Best of 5 calls in each of two runs on a Ryzen 9 8940HX under Windows 11, excluding compilation. This is one
+small loop that suits Axiom well. Across the 10 programs in [bench/](bench/) the interpreter takes about 1.2×
+CPython's time (geometric mean):
+
+| Program | Time vs. CPython | Program | Time vs. CPython |
+|---|---|---|---|
+| float loop | 0.55× | dictionaries | 1.3× |
+| integer loop | 0.8× | strings | 1.3–1.4× |
+| sorting, comprehensions | 0.9× | objects | 1.6–2.1× |
+| matrix product on lists | 1.2× | recursive calls | 1.7–1.9× |
+| prime sieve | 1.3× | | |
+
+Generators and property access are not in that set and are 3–4 times slower than in CPython. Exceptions are tens
+of times slower: raising and catching one costs a few microseconds. Run it yourself:
+`powershell -ExecutionPolicy Bypass -File bench/run.ps1`.
+
+## Commands
+
+```text
+axiom file.ax [arg...]        run a script
+axiom check [--fix] file.ax   check syntax, ownership and dependencies without running
+axiom needs file.ax           list what each function needs (net, db, fs, ...)
+axiom test [file|dir]         run test "..." { } blocks (--filter, --junit, --coverage, --trials, --seed)
+axiom fmt [--check] file.ax   format
+axiom lint [--fix] file.ax    report common mistakes
+axiom prof file.ax            profile
+axiom doc file.ax -o doc.md   generate documentation from ## comments
+axiom migrate file.py         convert Python (or a MATLAB/Octave .m file)
+axiom build file.ax           make a standalone executable (interpreter + script)
+axiom new NAME                create a project; see also add, install, update
+```
 
 ## VS Code
 
@@ -84,55 +180,35 @@ bo potrzebują wejścia z klawiatury.
 powershell -ExecutionPolicy Bypass -File tools\install-vscode.ps1
 ```
 
-Skrypt instaluje rozszerzenie `tools/vscode-axiom` (usuwa też starą, ręcznie skopiowaną wersję).
-Po ponownym uruchomieniu VS Code i otwarciu folderu projektu (**File → Open Folder…**) działają:
+This installs highlighting, completion, go to definition, rename, formatting and a debugger with conditional
+breakpoints. The extension looks for `bin\axiom.exe` in the open folder; elsewhere, set `axiom.path`.
 
-- podświetlanie składni i fragmenty kodu (`fun`, `class`, `prop`, `test`, `from`...),
-- **serwer języka** (`axiom lsp`): błędy składni na bieżąco, podpowiedzi (Ctrl+Spacja, po kropce),
-  podgląd dokumentacji `##` po najechaniu, przejdź do definicji (F12), znajdź użycia (Shift+F12),
-  zmiana nazwy (F2), konspekt pliku, formatowanie (Shift+Alt+F),
-- **debugger** (`axiom dap`): F5 na pliku `.ax`, punkty przerwania (także warunkowe), krokowanie
-  (F10/F11/Shift+F11), stos wywołań, zmienne z rozwijaniem list i obiektów, konsola debugowania,
-- polecenia (Ctrl+Shift+P): *Axiom: uruchom bieżący plik*, *uruchom testy*, *konsola interaktywna*,
-- zadania z `.vscode/tasks.json`: **Ctrl+Shift+B** uruchamia bieżący plik (błędy składni trafiają do
-  panelu *Problems*), a *Terminal → Run Task…* oferuje testy, formatowanie, budowanie interpretera
-  i instalację rozszerzenia.
+## Not there yet
 
-Rozszerzenie szuka `bin\axiom.exe` w otwartym folderze. Poza tym projektem ustaw w ustawieniach
-`axiom.path` na pełną ścieżkę do `axiom.exe`.
+- GPU: `tensor` and the `gpu` / `cuda` functions raise `NotImplementedError`, and `@cuda` is always an
+  error, so a GPU function never runs silently on the CPU.
+- Bytecode VM and an LLVM JIT for whole programs.
+- Interpreted code runs on one thread, including tasks and `.par()` queries. `parallel for` uses several cores
+  only inside `@jit` functions.
+- Type checking before the program runs.
+- Freeing reference cycles, calling Python libraries, and a package registry (dependencies come from paths or git).
 
-### Testy
+The full list is in [docs/implementacja.md](docs/implementacja.md) (Polish).
+
+## Documentation
+
+- [Language specification](docs/spec.md) (Polish; planned features are marked)
+- [Grammar](docs/grammar.ebnf)
+- [Implementation status](docs/implementacja.md) (Polish)
+- [Examples](examples/)
+
+## Tests
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1           # testy interpretera
-powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 -Update   # nadpisanie plików .out
-bin\axiom.exe test lib                                                 # testy w języku Axiom
+powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
+.\bin\axiom.exe test lib
 ```
 
-Na GitHubie testy uruchamia `.github/workflows/ci.yml` (Windows, Linux, macOS).
+## License
 
-## Dokumentacja
-
-- [docs/spec.md](docs/spec.md): specyfikacja języka (z oznaczeniem rzeczy planowanych)
-- [docs/grammar.ebnf](docs/grammar.ebnf): gramatyka
-- [docs/implementacja.md](docs/implementacja.md): co działa w etapie 1 i jakie są ograniczenia
-
-## Przykłady
-
-| Plik | Co pokazuje |
-|---|---|
-| `examples/hello.ax` | pierwszy skrypt |
-| `examples/linq.ax` | zapytania LINQ: składnia zapytań, metod, wariant równoległy |
-| `examples/klasy.ax` | `struct`, `enum` z danymi, `match`, wyjątki, `con`/`met`/`fun`, pola bez `this.`, dziedziczenie |
-| `examples/skladowe.ax` | modyfikatory dostępu, właściwości, `static`, `readonly`, przeciążanie, testy |
-| `examples/zgadywanka.ax` | interaktywna gra (`input`, `random`, `main`) |
-| `examples/generyki.ax` | `List<T>`, `Dict<K, V>`, klasy i funkcje generyczne, wnioskowanie, ograniczenia |
-| `examples/obliczenia.ax` | liczby zespolone, zakresy zmiennoprzecinkowe, bajty |
-| `examples/macierze.ax` | macierze, układ równań, regresja, wykres SVG |
-| `examples/pokaz.ax` | cała specyfikacja (do pełnego uruchomienia wymaga etapu 5) |
-
-## Status
-
-Etap 1 (Axiom Core, interpreter) jest gotowy, razem z narzędziami (testy, formatter, dokumentacja,
-konwerter z Pythona, serwer języka, debugger). Kolejne etapy to Native Compiler (LLVM), JIT,
-Parallel Runtime, GPU Runtime i ekosystem. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
+[MIT](LICENSE)

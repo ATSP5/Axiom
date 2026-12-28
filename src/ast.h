@@ -20,8 +20,18 @@ enum class NK : uint8_t {
     Defer, Import, ImportFrom, If, While, For, Try, Except, With, WithItem, Match, Case,
     FuncDef, ClassDef, Block, TypeAliasDef, Yield, Test, PropDef, MatLit,
     // wzorce
-    PWild, PCapture, PValue, PSeq, PStar, PClass, POr, PAs, PMap
+    PWild, PCapture, PValue, PSeq, PStar, PClass, POr, PAs, PMap,
+    Move,                    // move x — oddanie własności zmiennej (check.cpp)
+    Last_ = Move
 };
+
+// Zależności od świata zewnętrznego deklarowane przez funkcję: fun f() needs net, db { ... }
+enum Need : uint8_t { NEED_NET = 1, NEED_DB = 2, NEED_FS = 4, NEED_PROC = 8, NEED_ENV = 16, NEED_FFI = 32, NEED_ALL = 0xFF };
+uint8_t needByName(const std::string& s);          // 0 = nieznana
+std::string needNames(uint8_t mask);               // "net, db"
+
+// Tryb parametru: zwykły tylko czyta obiekt wywołującego, mut może go zmieniać, move przejmuje go na własność.
+enum class ParamMode : uint8_t { Read, Mut, Move };
 
 struct Node;
 struct FuncDecl;
@@ -32,6 +42,8 @@ struct TypeNode {
     std::vector<TypeNode*> args;
     std::vector<TypeNode*> alts;      // unia A | B
     bool optional = false;            // T?
+    uint8_t code = 0;                 // rodzaj typu dla szybkiego sprawdzania (fast.h: TypeCode)
+    int id = -1;                      // interned nazwa typu użytkownika (TC_NAMED)
 };
 
 struct Node {
@@ -51,6 +63,13 @@ struct Node {
     ClassDecl* cls = nullptr;
     bool flag = false;
     bool flag2 = false;
+    // pamięć podręczna interpretera (fast.h), nie część składni
+    uint8_t mark = 0;
+    uint8_t cacheKind = 0;     // rodzaj obiektu, dla którego zapamiętano cfn
+    uint8_t scope = 0;         // blok: czy potrzebuje własnego zasięgu (fast.h: ScopeMode)
+    int hint = -1;             // pozycja zmiennej w zasięgu
+    const void* cval = nullptr;             // gotowa wartość stałej (const Value*)
+    void (*cfn)() = nullptr;                // metoda typu wbudowanego
     Node(NK kind, int l, int c_) : k(kind), line(l), col(c_) {}
 };
 
@@ -63,6 +82,8 @@ struct Param {
     ParamKind kind = ParamKind::Normal;
     bool kwOnly = false;
     bool posOnly = false;
+    ParamMode mode = ParamMode::Read;
+    int line = 0, col = 0;         // miejsce na `mut` (axiom check --fix)
 };
 
 struct FuncDecl {
@@ -86,6 +107,10 @@ struct FuncDecl {
     std::vector<Node*> decorators;
     std::unordered_set<int> globals, nonlocals;
     int line = 0;
+    int8_t simple = -1;            // fast.h: computeSimple
+    uint8_t needs = 0;             // zależności (Need); lambda dziedziczy je po otaczającej funkcji
+    bool hasNeeds = false;         // klauzula needs jest w źródle
+    int needsLine = 0, needsCol = 0;   // miejsce na nazwy zależności (axiom check --fix)
 };
 
 enum class ClassKind : uint8_t { Class, Struct, Interface, Enum };

@@ -596,7 +596,7 @@ int runDebugAdapter(Interp& I) {
         std::string dir = dbg.program;
         size_t sl = dir.find_last_of("/\\");
         I.scriptDir = sl == std::string::npos ? "." : dir.substr(0, sl);
-        auto mod = std::make_shared<ModuleObj>("__main__");
+        auto mod = makeObj<ModuleObj>("__main__");
         mod->env = I.makeModuleEnv(dbg.program, mod.get());
         I.modules["__main__"] = Value::obj(mod);
         mod->env->define(intern("__name__"), mkStr("__main__"));
@@ -619,8 +619,7 @@ int runDebugAdapter(Interp& I) {
             dbg.output(I.formatException(e.exc) + "\n", "stderr");
             code = 1;
         } catch (SyntaxError& se) {
-            dbg.output(se.file + ":" + std::to_string(se.line) + ":" + std::to_string(se.col) + ": " + tr("błąd składni") + ": " +
-                       tr(se.what()) + "\n", "stderr");
+            dbg.output(se.report() + "\n", "stderr");
             code = 1;
         } catch (ExitRequest& ex) {
             code = ex.code;

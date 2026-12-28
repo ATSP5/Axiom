@@ -279,10 +279,30 @@ Node* Parser::parseStatement() {
         if (tk.text == "prop" && peek(1).type == Tok::Ident) { next(); return parseProp(tk); }
     }
     // test "nazwa" { ... } — blok testu uruchamiany tylko przez `axiom test`
-    if (tk.type == Tok::Ident && tk.text == "test" && peek(1).type == Tok::String && isOp("{", 2)) {
+    // test "nazwa" (a: int, b: int in 1 to 9) where a != b { ... } — test własności dla losowych danych
+    if (tk.type == Tok::Ident && tk.text == "test" && peek(1).type == Tok::String && (isOp("{", 2) || isOp("(", 2))) {
         next();
         Node* n = mk(NK::Test, tk);
         n->s = next().text;
+        if (acceptOp("(")) {
+            n->fn = new FuncDecl();
+            n->fn->name = "test";
+            n->fn->line = tk.line;
+            n->fn->needs = NEED_ALL;
+            while (!isOp(")")) {
+                Param pr;
+                pr.line = peek().line; pr.col = peek().col;
+                pr.mode = ParamMode::Move;
+                pr.name = expectIdent("nazwa danej losowej");
+                if (acceptOp(":")) pr.type = parseType();
+                if (acceptKw("in")) pr.deflt = parseExpr();      // zbiór wartości do losowania
+                if (!pr.type && !pr.deflt) fail("dana losowa wymaga typu lub zbioru: nazwa: typ albo nazwa in zbiór");
+                n->fn->params.push_back(pr);
+                if (!acceptOp(",")) break;
+            }
+            expectOp(")", "zamykające dane testu");
+            if (isId("where")) { next(); n->b = parseCond(); }
+        }
         n->a = parseBlock(true);
         return n;
     }
@@ -701,7 +721,7 @@ Node* Parser::parseMember() {
     return n;
 }
 
-Node* Parser::makeAccessor(const Token& tk, const std::string& name, TypeNode* type, bool setter) {
+Node* Parser::makeAccessor(const Token& tk, const std::string& name, TypeNode* type, bool setter, const FuncDecl* needs) {
     Node* f = mk(NK::FuncDef, tk);
     FuncDecl* fd = new FuncDecl();
     fd->line = tk.line;
@@ -710,8 +730,9 @@ Node* Parser::makeAccessor(const Token& tk, const std::string& name, TypeNode* t
     fd->isMethod = true;
     Param self; self.name = intern("this");
     fd->params.push_back(self);
-    if (setter) { Param v; v.name = intern("value"); v.type = type; fd->params.push_back(v); }
+    if (setter) { Param v; v.name = intern("value"); v.type = type; v.mode = ParamMode::Move; fd->params.push_back(v); }
     else fd->ret = type;
+    fd->needs = needs->needs; fd->hasNeeds = needs->hasNeeds; fd->needsLine = needs->needsLine; fd->needsCol = needs->needsCol;
     f->fn = fd;
     funcs.push_back(fd);
     bool savedCB = classBody; classBody = false;
@@ -737,8 +758,10 @@ Node* Parser::parseProp(const Token& tk) {
     n->name = expectIdent("nazwa właściwości");
     if (acceptOp(":")) n->type = parseType();
     const std::string nm = nameOf(n->name);
+    FuncDecl clause;                     // wspólna klauzula needs obu akcesorów
+    parseNeeds(&clause);
     if (isOp("=>")) {
-        n->a = makeAccessor(tk, nm, n->type, false);
+        n->a = makeAccessor(tk, nm, n->type, false, &clause);
         return n;
     }
     skipNL();
@@ -755,13 +778,13 @@ Node* Parser::parseProp(const Token& tk) {
             next();
             if (n->a || autoGet) fail("właściwość ma już 'get'");
             if (isOp(";") || isOp("}")) { autoGet = true; acceptOp(";"); continue; }
-            n->a = makeAccessor(at, nm, n->type, false);
+            n->a = makeAccessor(at, nm, n->type, false, &clause);
         } else if (isId("set") || isId("init")) {
             next();
             if (n->b || autoSet) fail("właściwość ma już 'set'");
             n->ival = access;
             if (isOp(";") || isOp("}")) { autoSet = true; acceptOp(";"); n->names.push_back(access); continue; }
-            n->b = makeAccessor(at, nm, n->type, true);
+            n->b = makeAccessor(at, nm, n->type, true, &clause);
         } else fail("oczekiwano 'get' lub 'set' we właściwości, napotkano " + tokDesc(peek()));
         n->names.push_back(access);
     }
@@ -802,6 +825,7 @@ Node* Parser::parseShortLambda() {
     if (acceptOp("(")) parseParams(fd, ")");
     else { Param pr; pr.name = expectIdent("parametr lambdy"); fd->params.push_back(pr); }
     expectOp("=>");
+    fd->needs = lambdaNeeds();
     n->fn = fd;
     funcs.push_back(fd);
     bool saved = noBrace; noBrace = false;
@@ -838,6 +862,9 @@ void Parser::parseParams(FuncDecl* fd, const char* close) {
             if (acceptOp(":")) pr.type = parseType();
             kwOnly = true;
         } else {
+            if ((isId("mut") || isId("move")) && peek(1).type == Tok::Ident)
+                pr.mode = next().text == "mut" ? ParamMode::Mut : ParamMode::Move;
+            pr.line = peek().line; pr.col = peek().col;
             if (isKw("this")) fail("'this' jest dostępne w metodzie automatycznie — nie deklaruj go jako parametru");
             pr.name = expectIdent("nazwa parametru");
             if (acceptOp(":")) pr.type = parseType();
@@ -848,6 +875,22 @@ void Parser::parseParams(FuncDecl* fd, const char* close) {
         if (!acceptOp(",")) break;
     }
     expectOp(close);
+}
+
+// needs net, db — zależności funkcji od świata zewnętrznego
+void Parser::parseNeeds(FuncDecl* fd) {
+    fd->needsLine = peek().line; fd->needsCol = peek().col;
+    if (!isId("needs")) return;
+    next();
+    fd->hasNeeds = true;
+    fd->needsLine = peek().line; fd->needsCol = peek().col;
+    do {
+        const Token& nt = peek();
+        uint8_t m = nt.type == Tok::Ident ? needByName(nt.text) : 0;
+        if (!m) fail("nieznana zależność w needs: " + tokDesc(nt) + " (dostępne: " + needNames(0x3F) + ")");
+        fd->needs |= m;
+        next();
+    } while (acceptOp(","));
 }
 
 // fun nazwa(...) { }        fun(T) nazwa(...) { }      — funkcja (w klasie: statyczna)
@@ -904,6 +947,7 @@ Node* Parser::parseFuncDef(std::vector<Node*> decorators, bool isAsync) {
         if (fd->typeParams.empty()) fail("klauzula where wymaga parametrów typu (fun f<T>(...) where T: ...)");
         parseWhere(fd->typeParams, fd->typeConstraints);
     }
+    parseNeeds(fd);
     n->fn = fd;
     if ((allowNoBody || inExtern) && !isOp("{")) {
         fd->noBody = true;
@@ -1339,6 +1383,17 @@ Node* Parser::parseRange() {
 }
 
 Node* Parser::parseUnary() {
+    if (isId("move") && peek(1).type == Tok::Ident && !peek(1).text.empty()) {   // move x
+        static const std::unordered_set<std::string> clause = {"desc", "asc", "on", "equals", "by", "into", "reduce", "to", "step"};
+        if (!clause.count(peek(1).text) && !kQueryClauses.count(peek(1).text)) {
+            const Token& mt = next();
+            Node* n = mk(NK::Move, mt);
+            n->a = mk(NK::Name, peek());
+            n->a->name = expectIdent();
+            if (isOp(".") || isOp("?.") || isOp("[") || isOp("(")) fail("'move' przenosi całą zmienną — zapis: move nazwa");
+            return n;
+        }
+    }
     if (isOp("-") || isOp("+") || isOp("~")) {
         const Token& tk = next();
         Node* n = mk(NK::Unary, tk);
@@ -1756,6 +1811,7 @@ Node* Parser::parseLambda() {
         } while (acceptOp(","));
     }
     if (acceptOp("->")) fd->ret = parseType();
+    fd->needs = lambdaNeeds();
     n->fn = fd;
     if (acceptOp("=>")) {
         fd->exprBody = true;

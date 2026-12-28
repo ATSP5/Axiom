@@ -1,8 +1,9 @@
-# Axiom — stan implementacji (etap 1: Axiom Core, wersja 0.2)
+# Axiom — stan implementacji (wersja 0.2)
 
 Interpreter drzewa składni w C++20 (`bin/axiom.exe`) z narzędziami (testy, formatter, dokumentacja,
-konwerter z Pythona, serwer języka, debugger). Ten etap realizuje rozdziały 1–14 i 22 specyfikacji na
-poziomie semantyki. Wydajność kodu natywnego (JIT/AOT, SIMD, GPU) przyjdzie w etapach 2–5.
+konwerter z Pythona i MATLAB-a, linter, profiler, menedżer pakietów, serwer języka, debugger). Typowane
+funkcje `@jit` / `@aot` / `@parallel` są kompilowane do kodu natywnego przez systemowy kompilator C++.
+JIT całych programów (LLVM) i GPU są planowane.
 
 ## Budowanie i uruchamianie
 
@@ -25,12 +26,24 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/lexer.*` | Tokeny (nowa linia = biały znak), f-stringi i `$"..."`, `b"..."`, sufiksy liczb (`i32`, `f32`, `4i`) |
 | `src/parser.*`, `src/ast.h` | Parser rekurencyjny: bloki `{ }`, wymagany `;`, `fun`/`met`/`con`, modyfikatory składowych, `prop`, `where`, lambdy `x => ...`, bloki `test`, LINQ, wzorce `match` |
 | `src/value.h`, `src/objects.cpp` | Wartości, słowniki z zachowaniem kolejności, równość, haszowanie, `str`/`repr`, formatowanie |
+| `src/fast.h` | Szybkie ścieżki interpretera: odczyt bez kopiowania, arytmetyka, proste wywołania, bloki bez własnego zasięgu |
+| `src/check.*` | Kontrola przed uruchomieniem: własność, zależności (`needs`), `@cuda`; `axiom check --fix`, `axiom needs` |
+| `src/proptest.cpp` | Testy własności: losowanie danych według typu i upraszczanie przykładu |
 | `src/interp.*` | Zasięgi blokowe, instrukcje, klasy (MRO C3), przeciążanie, modyfikatory dostępu, właściwości, `static`, `readonly`, wyjątki (`except*`), moduły, `axiom test` |
 | `src/generics.cpp` | Generyki: specjalizacje, ograniczenia (`A + B`, `where`), wnioskowanie (także z konstruktora), niejawne `this` |
 | `src/eval.cpp` | Wyrażenia, zakresy (także zmiennoprzecinkowe), wyrażenia składane |
 | `src/complex.cpp`, `src/bytes.cpp` | Typy `complex` i `bytes` (kodowania utf-8/16, ascii, latin-1, cp1250) |
 | `src/matrix.cpp` | Typ `Matrix`: literał `mat[...]`, indeksy i maski, operatory, redukcje, LU / QR / Jacobi, polyfit, interp1 |
+| `src/numeric.cpp`, `src/numeric2.cpp` | Rozkłady, wartości własne, FFT, równania różniczkowe, optymalizacja, całkowanie, statystyka |
 | `src/plot.cpp` | Moduł `wykres` (`pyplot`): wykresy SVG / HTML |
+| `src/jit.cpp` | `@jit` / `@aot` / `@inline` / `@parallel`: tłumaczenie na C++ i kompilacja do `.axcache/` |
+| `src/sched.cpp`, `src/coro.*` | Planista zadań na włóknach, kanały, blokady |
+| `src/ffi.cpp` | Wywołania bibliotek C |
+| `src/bigint.cpp` | `int` dowolnej precyzji |
+| `src/net.cpp`, `src/sqlite.cpp`, `src/compress.cpp` | Gniazda i HTTP, SQLite, zlib / gzip / zip |
+| `src/pkg.cpp`, `src/bundle.cpp`, `src/axc.cpp` | Menedżer pakietów, `axiom build`, moduły `.axc` |
+| `src/lint.cpp`, `src/coverage.cpp`, `src/reflect.cpp` | Linter, pokrycie kodu testami, refleksja |
+| `src/mconv.cpp`, `src/compat.cpp` | Konwerter MATLAB / Octave, zgodność z Pythonem i MATLAB-em |
 | `src/stdlib.cpp` | Moduły `json`, `re`, `datetime`, `os`, `os.path`, `shutil`, `glob`, `subprocess`, `base64`, `hashlib`, `uuid`, `statistics`, `csv`, `itertools`, `functools` |
 | `src/query.cpp` | LINQ: `from … select`, `.where().select()…`, tryb `parallel`/`.par()` |
 | `src/builtins.cpp` | Funkcje i typy wbudowane, metody `str`/`list`/`dict`/`set`/`file`, moduły `math`, `time`, `random`, `sys`, `os` |
@@ -67,30 +80,38 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
   (`try/except/except*/else/finally`, `raise … from`), `with`, `defer`, etykiety pętli, `:=`, `??`, `?.`.
 - LINQ: wszystkie klauzule z rozdziału 14.2, ponad 50 operatorów metod, `_`, `parallel`/`.par()`.
 - Moduły `.ax` (`import a.b`, `from x import y`, importy względne, pakiety z `module.ax`), `AXIOM_PATH`.
-- Narzędzia: `axiom test` (z raportem JUnit), `fmt`, `doc`, `migrate`, `lsp`, `dap`, komunikaty EN.
+- `int` dowolnej precyzji, leniwe generatory (także nieskończone), dziedziczenie po typach wbudowanych.
+- Zadania `spawn` / `async` / `await` na planiście, `Channel`, `Mutex`, `RwLock`, `Semaphore`, `Atomic`, `gather`.
+- FFI do C: `extern "C" from "..."`, `import c "..."`, moduł `ffi`.
+- Kompilacja funkcji `@jit` / `@aot` / `@parallel` (rozdział 12 specyfikacji); `jit_status(f)` podaje wynik.
+- Narzędzia: `axiom test` (JUnit, pokrycie kodu), `fmt`, `lint`, `prof`, `doc`, `migrate`, `build`, `lsp`, `dap`,
+  pakiety (`new`, `add`, `install`, `update`), komunikaty EN.
+- **Kontrola przed uruchomieniem** (spec 8.2–8.3): tryby parametrów `mut` / `move`, wyrażenie `move x`, klauzula
+  `needs net, db, fs, proc, env, ffi`; te same błędy pokazuje LSP. `axiom migrate` sam dopisuje `mut` i `needs`.
+- **Testy własności** (spec 22.1): `test "..." (x: int, xs: List<int>) where ... { }`, `--trials`, `--seed`.
 - Macierze (`mat[1, 2; 3, 4]`, spec 23), wykresy (`import wykres`), biblioteka standardowa (spec 24).
 
-## Ograniczenia etapu 1 (świadome uproszczenia)
+## Ograniczenia
 
-| Obszar | Zachowanie w etapie 1 | Docelowo |
+| Obszar | Zachowanie dziś | Docelowo |
 |---|---|---|
-| Wykonanie | Interpreter AST (kilka razy wolniejszy od CPythona) | Bytecode + JIT LLVM ORC (etap 3) |
-| `@jit`, `@aot`, `@parallel`, `@inline`, `@layout`, `@export` | Akceptowane, bez wpływu na wykonanie | Etapy 2–3 |
-| `parallel for`, `parallel from`, `.par()` | Wykonywane sekwencyjnie, z zachowaniem semantyki kolejności | Etap 4 |
-| `spawn`, `async`/`await`, `gather` | Wykonywane od razu, wynik w obiekcie `Task` | Scheduler zadań (etap 4) |
-| `Mutex`, `Channel`, `Atomic` | Niedostępne | Etap 4 |
-| `yield` | Generator jest wykonywany zachłannie do listy (bez nieskończonych generatorów) | Etap 2 |
+| Wykonanie | Interpreter AST: w 10 programach z `bench/` średnio ok. 1,2 czasu CPythona 3.14 (od 0,55 w pętli zmiennoprzecinkowej do 1,6–2,1 dla obiektów i wywołań). Generatory i właściwości są 3–4 razy wolniejsze niż w CPythonie, a wyjątki kilkadziesiąt razy (kilka µs za zgłoszenie) | Bytecode + VM, JIT całych programów (LLVM ORC) |
+| `@jit`, `@aot`, `@parallel` | Tylko typowany podzbiór (`bool`, `int`, `float`, `Matrix`, `List<f64>`, `List<int>`); wymagany kompilator C++. `@jit` poza podzbiorem wraca do interpretera, `@aot` i `@jit(strict = true)` zgłaszają błąd | Pełny język, bez zewnętrznego kompilatora |
+| `@layout`, `@export` | Akceptowane, bez wpływu na wykonanie | Układ pamięci i biblioteki dla C |
+| `parallel for`, `parallel from`, `.par()` | W interpreterze wykonywane sekwencyjnie; `parallel for` w funkcjach `@jit` używa wielu rdzeni | Wiele rdzeni także w kodzie interpretowanym |
+| `spawn`, `async`/`await` | Zadania przełączane kooperacyjnie na jednym wątku systemowym | Wiele wątków |
 | Błędy typów i dostępu | Zgłaszane w czasie wykonania (`TypeError`, `AttributeError`) | W czasie kompilacji |
-| Generyki | Specjalizacja i kontrola typów w czasie wykonania | Monomorfizacja (etap 2) |
-| `int` | 64-bitowy z wykrywaniem przepełnienia (`OverflowError`) | Dowolna precyzja |
-| `extern "C"`, `import c "…"` | Składnia przyjmowana, wywołanie zgłasza `NotImplementedError` | Etap 2 (FFI) |
-| `@cuda`, `gpu`, `cuda`, `tensor` | Składnia przyjmowana, użycie zgłasza `NotImplementedError` | Etap 5 |
-| Macierze | 2D, tylko f64, własne algorytmy (LU, QR, Jacobi), bez wielowątkowości | Tensory, typy elementów, BLAS/LAPACK, GPU (sekcja 6 planu) |
-| Wykresy | SVG/HTML 2D (`plot`, `scatter`, `bar`, `hist`, `subplot`) | 3D, okno interaktywne, PNG/PDF |
-| `import py "…"`, `bytearray`, właściwości statyczne | Niedostępne | Etapy 4–6 |
-| Dziedziczenie po typach wbudowanych (`class X(list)`) | Niedostępne | Etap 2 |
-| Pamięć | `shared_ptr` (cykle referencji nie są zwalniane) | RC + wykrywanie cykli |
-| Debugger | Jeden wątek, bez zatrzymań na wyjątkach, `input()` niedostępne w trakcie debugowania | Etap 4 |
+| Generyki | Specjalizacja i kontrola typów w czasie wykonania | Monomorfizacja |
+| FFI | Tylko C ABI | C++, C#, most do Pythona |
+| `gpu`, `cuda`, `tensor` | Wywołanie funkcji zgłasza `NotImplementedError` | GPU Runtime |
+| `@cuda`, `@device` | Zawsze błąd przed uruchomieniem (`NotImplementedError` przy wywołaniu dekoratora w czasie działania) | Kernele GPU |
+| Własność | Kontrola lokalna w funkcji: nie widać zmian przez alias ukryty w polu lub kolekcji ani zapisania pożyczonego obiektu w polu | Analiza między funkcjami |
+| `needs` | Metody obiektów o nieznanym typie sprawdzane dopiero w czasie działania (`NeedsError`); konsola, czas i liczby losowe nie są śledzone | Pełna kontrola statyczna |
+| Macierze | 2D (f64 i zespolone), własne algorytmy bez BLAS/LAPACK; `eig` tylko dla symetrycznych (`eigvals` dla dowolnych) | Tensory, typy elementów, BLAS/LAPACK, GPU |
+| Wykresy | 2D do SVG/HTML | 3D, okno interaktywne, PNG/PDF |
+| `import py "…"`, `bytearray`, właściwości statyczne | Niedostępne | Planowane |
+| Pamięć | Zliczanie referencji (cykle referencji nie są zwalniane) | RC + wykrywanie cykli |
+| Debugger | Jeden wątek | Wiele wątków |
 | LSP | Analiza tekstowa deklaracji (bez typów), zmiana nazwy w otwartych plikach | Pełna analiza semantyczna |
 
 ## Testy

@@ -1,0 +1,4 @@
+# @cuda jest zawsze błędem: nic się nie wykonuje, nawet instrukcje przed definicją.
+print("nie powinno się wypisać");
+@cuda
+fun dodaj(mut a: list, b: list) { a[0] += b[0]; }

@@ -64,7 +64,7 @@ fun _naglowek(ti: TarInfo) {
 
 class TarFile {
     ## Otwiera archiwum: tryb "r" (także .gz rozpoznawane automatycznie), "r:gz", "w", "w:gz", "a" (bez kompresji).
-    con(nazwa: str, tryb: str = "r") {
+    con(nazwa: str, tryb: str = "r") needs fs {
         this.name = nazwa; this.mode = tryb; this._wpisy = []; this._dane = b""; this._zmieniony = false; this._zamkniety = false;
         if tryb.startswith("r") or tryb == "a" {
             if tryb == "a" and not os.path.exists(nazwa) { tryb = "w"; this.mode = "w"; }
@@ -134,7 +134,7 @@ class TarFile {
         return _dane[wpis._offset:wpis._offset + wpis.size];
     }
     ## Rozpakowuje jeden wpis do katalogu `cel`.
-    met extract(wpis, cel: str = ".") {
+    met extract(wpis, cel: str = ".") needs fs {
         _sprawdz(false);
         if isinstance(wpis, str) { wpis = getmember(wpis); }
         sciezka = _bezpieczna(cel, wpis.name);
@@ -163,14 +163,14 @@ class TarFile {
         if mtime is not none { ti.mtime = int(mtime); }
         _dopisz(ti, dane);
     }
-    met _dopisz(ti, tresc) {
+    met _dopisz(mut ti, tresc) {
         ti._offset = len(_dane) + 512;
         this._dane = _dane + _naglowek(ti) + tresc + b"\x00" * ((512 - len(tresc) % 512) % 512);
         this._wpisy.append(ti);
         this._zmieniony = true;
     }
     ## Dodaje plik lub katalog (rekurencyjnie) pod nazwą `arcname`.
-    met add(nazwa: str, arcname: str? = none, recursive: bool = true) {
+    met add(nazwa: str, arcname: str? = none, recursive: bool = true) needs fs {
         _sprawdz(true);
         arc = (arcname ?? nazwa).replace("\\", "/");
         while arc.startswith("./") { arc = arc[2:]; }
@@ -191,7 +191,7 @@ class TarFile {
         _dopisz(ti, zawartosc);
     }
     ## Zapisuje archiwum (tryby w / a) i zamyka je.
-    met close() {
+    met close() needs fs {
         if _zamkniety { return; }
         if _zmieniony or mode.startswith("w") {
             wynik = _dane + b"\x00" * 1024;
@@ -208,10 +208,10 @@ class TarFile {
 }
 
 ## `tarfile.open(nazwa, tryb)` — jak konstruktor TarFile; tryb "w:gz" kompresuje.
-fun open(nazwa: str, mode: str = "r") { return TarFile(nazwa, mode); }
+fun open(nazwa: str, mode: str = "r") needs fs { return TarFile(nazwa, mode); }
 
 ## Czy plik jest archiwum tar (także .tar.gz).
-fun(bool) is_tarfile(nazwa: str) {
+fun(bool) is_tarfile(nazwa: str) needs fs {
     try { t = TarFile(nazwa, "r"); t.close(); return true; } except Exception { return false; }
 }
 

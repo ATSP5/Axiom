@@ -186,7 +186,7 @@ Value copyValue(Interp& I, const Value& v, bool deep, std::unordered_map<Object*
     auto rec = [&](const Value& x) { return deep ? copyValue(I, x, true, memo, depth + 1) : x; };
     switch (v.o->kind) {
         case Kind::List: {
-            auto n = std::make_shared<ListObj>();
+            auto n = makeObj<ListObj>();
             n->elem = as<ListObj>(v)->elem;
             Value out = Value::obj(n);
             memo[v.o.get()] = out;
@@ -195,13 +195,13 @@ Value copyValue(Interp& I, const Value& v, bool deep, std::unordered_map<Object*
         }
         case Kind::Tuple: {
             if (!deep) return v;
-            auto n = std::make_shared<TupleObj>();
+            auto n = makeObj<TupleObj>();
             n->names = as<TupleObj>(v)->names;
             for (auto& x : as<TupleObj>(v)->items) n->items.push_back(rec(x));
             return Value::obj(n);
         }
         case Kind::Dict: {
-            auto n = std::make_shared<DictObj>();
+            auto n = makeObj<DictObj>();
             n->keyT = as<DictObj>(v)->keyT; n->valT = as<DictObj>(v)->valT;
             Value out = Value::obj(n);
             memo[v.o.get()] = out;
@@ -209,7 +209,7 @@ Value copyValue(Interp& I, const Value& v, bool deep, std::unordered_map<Object*
             return out;
         }
         case Kind::Set: {
-            auto n = std::make_shared<SetObj>();
+            auto n = makeObj<SetObj>();
             n->elem = as<SetObj>(v)->elem;
             as<SetObj>(v)->d.each([&](const Value& k, const Value&) { n->d.set(k, Value()); });
             return Value::obj(n);
@@ -223,7 +223,7 @@ Value copyValue(Interp& I, const Value& v, bool deep, std::unordered_map<Object*
         }
         case Kind::Instance: {
             auto* src = as<InstanceObj>(v);
-            auto n = std::make_shared<InstanceObj>(src->cls, src->clsRef);
+            auto n = makeObj<InstanceObj>(src->cls, src->clsRef);
             Value out = Value::obj(n);
             memo[v.o.get()] = out;
             for (auto& f : src->fields) n->fields.emplace_back(f.first, rec(f.second));
@@ -507,7 +507,7 @@ Value cWith(Interp& I, Value, Args& a) {
     }
     if (!isKind(src, Kind::Instance)) I.raise("TypeError", "'with { ... }' wymaga obiektu klasy, struktury, rekordu albo słownika, nie '" + I.typeName(src) + "'");
     auto* in = as<InstanceObj>(src);
-    auto cp = std::make_shared<InstanceObj>(in->cls, in->clsRef);
+    auto cp = makeObj<InstanceObj>(in->cls, in->clsRef);
     cp->fields = in->fields;
     for (auto& kv : a.kw) {
         Value* f = cp->field(kv.first);

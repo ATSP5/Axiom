@@ -125,7 +125,7 @@ Value fromBig(Big b) {
         if (!over && !b.neg && v <= (uint64_t)INT64_MAX) return Value::integer((int64_t)v);
         if (!over && b.neg && v <= (uint64_t)INT64_MAX + 1) return Value::integer(v == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)v);
     }
-    auto o = std::make_shared<BigIntObj>();
+    auto o = makeObj<BigIntObj>();
     o->neg = b.neg;
     o->mag = std::move(b.m);
     return Value::obj(o);

@@ -25,9 +25,7 @@ fun _wypisz(nazwa: str, poziom: int, komunikat: str) {
     linia = _sformatuj(nazwa, poziom, komunikat) + "\n";
     for cel in _ustawienia["cele"] { cel(linia); }
     if _ustawienia["plik"] is not none {
-        f = open(_ustawienia["plik"], "a");
-        f.write(linia);
-        f.close();
+        _ustawienia["plik"](linia);
     } elif len(_ustawienia["cele"]) == 0 {
         sys.stderr.write(linia);
     }
@@ -62,12 +60,15 @@ fun getLogger(nazwa: str = "root") {
 }
 
 ## Konfiguracja: `level`, `format` (pola `%(asctime)s %(levelname)s %(name)s %(message)s`), `datefmt`, `filename`,
-## `handler` (funkcja przyjmująca gotową linię tekstu).
-fun basicConfig(level: int? = none, format: str? = none, datefmt: str? = none, filename: str? = none, handler = none) {
+## `handler` (funkcja przyjmująca gotową linię tekstu). Zapis do pliku ustala tylko ta funkcja, więc kod,
+## który loguje, nie musi deklarować `needs fs`.
+fun basicConfig(level: int? = none, format: str? = none, datefmt: str? = none, filename: str? = none, handler = none) needs fs {
     if level is not none { _ustawienia["poziom"] = level; }
     if format is not none { _ustawienia["format"] = format; }
     if datefmt is not none { _ustawienia["datefmt"] = datefmt; }
-    if filename is not none { _ustawienia["plik"] = filename; }
+    if filename is not none {
+        _ustawienia["plik"] = linia => { with open(filename, "a") as f { f.write(linia); } };
+    }
     if handler is not none { _ustawienia["cele"].append(handler); }
 }
 

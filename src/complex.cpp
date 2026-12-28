@@ -9,7 +9,7 @@ namespace ax {
 
 using C = std::complex<double>;
 
-Value mkComplex(double re, double im) { return Value::obj(std::make_shared<ComplexObj>(re, im)); }
+Value mkComplex(double re, double im) { return Value::obj(makeObj<ComplexObj>(re, im)); }
 static Value mkC(const C& z) { return mkComplex(z.real(), z.imag()); }
 
 bool isComplex(const Value& v) { return isKind(v, Kind::Complex); }
@@ -157,8 +157,8 @@ bool complexAttr(Interp& I, const Value& v, int name, Value& out) {
     if (name == re) { out = Value::flt(c->re); return true; }
     if (name == im) { out = Value::flt(c->im); return true; }
     if (name == cj) {
-        auto b = std::make_shared<BuiltinObj>("conj", methConj);
-        out = Value::obj(std::make_shared<BoundMethodObj>(v, Value::obj(b)));
+        auto b = makeObj<BuiltinObj>("conj", methConj);
+        out = Value::obj(makeObj<BoundMethodObj>(v, Value::obj(b)));
         return true;
     }
     (void)I;

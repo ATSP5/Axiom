@@ -1,5 +1,7 @@
 // Axiom — narzędzia: axfmt (formatter), axdoc (dokumentacja z komentarzy ##), migrate (Python -> Axiom).
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
+#include "lexer.h"
+#include "check.h"
 #include "tools.h"
 #include "interp.h"
 #include <algorithm>
@@ -846,6 +848,7 @@ int toolMigrate(const std::vector<std::string>& args) {
         for (auto& r : report) header += "#   " + std::string(L("linia ", "line ")) + r + "\n";
     }
     res = formatSource(header + "\n" + res);
+    try { addMissingMarks(res, outPath); } catch (SyntaxError&) {}      // kod do ręcznej poprawki zostaje bez zmian
     if (outPath == "-") std::fwrite(res.data(), 1, res.size(), stdout);
     else if (!writeAllFile(outPath, res)) { std::fprintf(stderr, "axiom migrate: '%s'?\n", outPath.c_str()); return 2; }
     else std::printf("%s -> %s\n", in.c_str(), outPath.c_str());

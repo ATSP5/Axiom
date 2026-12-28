@@ -1,7 +1,7 @@
 # Menedżer pakietów: axiom new / add --path / run / remove (w katalogu tymczasowym)
 import sys; import os; import subprocess; import tempfile; import pathlib;
 
-fun ax(args: list, kat: str) {
+fun ax(args: list, kat: str) needs proc {
     r = subprocess.run([sys.executable] + args, capture_output = true, text = true, cwd = kat);
     return (r.returncode, r.stdout.replace("\\", "/"));
 }

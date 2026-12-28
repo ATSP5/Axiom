@@ -132,7 +132,7 @@ Value tCtime(Interp& I, Value, Args& a) {
 // localtime(t = teraz) -> krotka nazwana (rok, miesiąc, dzień, godzina, minuta, sekunda, dzień tygodnia 0 = pon., dzień roku)
 Value tLocaltime(Interp& I, Value, Args& a) {
     std::tm tm = localTm(a.pos.empty() ? nowEpoch() : argNum(I, a, 0, "localtime"));
-    auto t = std::make_shared<TupleObj>();
+    auto t = makeObj<TupleObj>();
     const char* names[] = {"tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday"};
     int vals[] = {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (tm.tm_wday + 6) % 7, tm.tm_yday + 1};
     for (int i = 0; i < 8; i++) { t->items.push_back(Value::integer(vals[i])); t->names.push_back(intern(names[i])); }
@@ -939,7 +939,7 @@ struct PkIn {
                 return t == 'L' ? mkList(items) : mkTuple(items);
             }
             case 'M': { uint64_t n = u(); if (n > d.size()) bad(); Value m = mkDict(); for (uint64_t k = 0; k < n; k++) { Value key = read(depth + 1); as<DictObj>(m)->set(key, read(depth + 1)); } return m; }
-            case 'E': { uint64_t n = u(); if (n > d.size()) bad(); auto s = std::make_shared<SetObj>(); for (uint64_t k = 0; k < n; k++) s->d.set(read(depth + 1), Value()); return Value::obj(s); }
+            case 'E': { uint64_t n = u(); if (n > d.size()) bad(); auto s = makeObj<SetObj>(); for (uint64_t k = 0; k < n; k++) s->d.set(read(depth + 1), Value()); return Value::obj(s); }
             case 'X': {
                 uint64_t r = u(), c = u();
                 if (p >= d.size()) bad();
@@ -951,7 +951,7 @@ struct PkIn {
                 p += (size_t)(r * c * 8);
                 return m;
             }
-            case 'R': { int64_t a = i(), b = i(), c = i(); return Value::obj(std::make_shared<RangeObj>(a, b, c)); }
+            case 'R': { int64_t a = i(), b = i(), c = i(); return Value::obj(makeObj<RangeObj>(a, b, c)); }
             case 'O': {
                 std::string cn = str();
                 uint64_t n = u();
@@ -964,7 +964,7 @@ struct PkIn {
                     if (Var* v = as<ModuleObj>(m.second)->env->find(intern(cn))) if (isKind(v->v, Kind::Class)) { cls = v->v; break; }
                 }
                 if (!isKind(cls, Kind::Class)) I.raise("ValueError", "pickle: nieznana klasa '" + cn + "' (podaj ją w argumencie classes = {\"" + cn + "\": Klasa})");
-                auto inst = std::make_shared<InstanceObj>(as<ClassObj>(cls), cls.o);
+                auto inst = makeObj<InstanceObj>(as<ClassObj>(cls), cls.o);
                 for (uint64_t k = 0; k < n; k++) { std::string fnm = str(); inst->fields.emplace_back(intern(fnm), read(depth + 1)); }
                 return Value::obj(inst);
             }

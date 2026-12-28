@@ -11,12 +11,13 @@
 Rozszerzenie plików: `.ax`. Kodowanie źródeł: UTF-8.
 
 > **Stan implementacji (interpreter etapu 1, wersja 0.2).** Specyfikacja opisuje język docelowy.
-> Fragmenty oznaczone **„planowane”** nie działają jeszcze w interpreterze: składnia jest zwykle
-> przyjmowana, ale wykonanie zgłasza `NotImplementedError` albo działa w uproszczeniu.
+> Fragmenty oznaczone **„planowane”** jeszcze nie działają: składnia jest zwykle przyjmowana, ale wykonanie
+> zgłasza `NotImplementedError` albo działa w uproszczeniu (np. `parallel for` w interpreterze liczy sekwencyjnie). Wyjątkiem jest `@cuda`:
+> zawsze jest błędem, żeby funkcja dla GPU nie liczyła po cichu na CPU.
 >
 > | Działa | Planowane |
 > |---|---|
-> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test`, `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), GPU (15), tensory n-wymiarowe (16), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
+> | Bloki `{ }` i `;`, typy w czasie wykonania, generyki (także `where`, `T: A + B`, wnioskowanie `Box(5)`), przeciążanie (8.1), klasy z `private`/`protected`, właściwościami, `static`, `readonly`, `record` i `with` (9.2a), `enum`, `match`, wyjątki (z `except*`), moduły i pakiety z `axiom.toml` (11), LINQ, `complex`, `bytes`, `int` dowolnej precyzji, leniwe generatory, zakresy, bloki `test` i testy własności (22.1), własność `mut`/`move` (8.2), zależności `needs` (8.3), `@jit`/`@aot`/`@parallel` dla funkcji typowanych (12), `axiom build`, zadania `spawn`/`async`/`await` z kanałami i synchronizacją (13), FFI do C (17), macierze i numeryka (23), narzędzia (22) | Bytecode + VM, JIT całych programów (LLVM), wielowątkowe wykonywanie kodu interpretowanego (13), fuzja zapytań i zapytania na GPU (14.6–14.7), GPU (15), tensory n-wymiarowe (16), most do Pythona (17.5), RC z wykrywaniem cykli (18), rejestr pakietów, sprawdzanie typów przed uruchomieniem |
 
 ---
 
@@ -104,7 +105,7 @@ tylko po to, by kompilator podpowiadał `fun`/`met`/`con` przy kodzie przeniesio
 Słowa kontekstowe (kluczowe tylko wewnątrz zapytań, patrz 14.2): `where`, `select`, `orderby`, `join`,
 `on`, `equals`, `into`, `group`, `let`, `asc`, `desc`, `take`, `skip`, `distinct`. Kontekstowe są też:
 `to`, `step` (zakresy), `private`, `protected`, `public`, `static`, `readonly`, `prop`, `get`, `set`
-(składowe klasy, 9.1–9.4), `where` po nagłówku generycznym (5.3) i `test` przed tekstem (22.1).
+(składowe klasy, 9.1–9.4), `mut`, `move` (8.2), `needs` (8.3), `where` po nagłówku generycznym (5.3) i `test` przed tekstem (22.1).
 Poza tymi miejscami można ich używać jako zwykłych nazw.
 `true`, `false` i `none` pisze się małą literą. `True`, `False` i `None` są dozwolone jako aliasy
 ułatwiające migrację, a formatter zamienia je na małe litery.
@@ -396,7 +397,7 @@ if (m := wzorzec.dopasuj(tekst)) != none { print(m.grupa(1)) }
 | Zmiennoprzecinkowe | `f16 bf16 f32 f64` |
 | Zespolone | `complex` (= `complex128`, para `f64`), `complex64` (5.5) |
 | Inne skalary | `bool`, `char` (punkt kodowy Unicode), `usize`, `isize` |
-| Dynamiczne liczby | `int` (docelowo dowolnej precyzji, jak w Pythonie; **w etapie 1: i64 z `OverflowError`**), `float` (= f64) |
+| Dynamiczne liczby | `int` (dowolnej precyzji, jak w Pythonie; w funkcjach `@jit`: 64 bity), `float` (= f64) |
 | Tekst / bajty | `str` (UTF-8, niemutowalny), `bytes` (5.6), `bytearray` (planowane) |
 | Kolekcje | `List<T>`, `Dict<K, V>`, `Set<T>`, `Tuple<A, B, ...>` (także `list`, `dict`, `set`, `tuple` bez kontroli elementów) |
 | Obliczeniowe | `tensor<T, d1, d2, ...>`, `buffer<T>`, `vec<T, N>` (SIMD) |
@@ -749,6 +750,80 @@ Zasady (działają w interpreterze, w czasie wykonania):
 - Funkcje z dekoratorami nie tworzą zestawu (dekorator zastępuje nazwę jak w Pythonie).
 - Statyczny wybór wariantu przy kompilacji: planowane (etap 2).
 
+### 8.2 Własność: `mut` i `move`
+
+Obiekt może naraz zmieniać jedna funkcja albo czytać wiele. Kontrola działa **przed uruchomieniem** modułu
+(także w `axiom check` i w edytorze), a każde naruszenie jest błędem.
+
+| Parametr | Co wolno funkcji |
+|---|---|
+| `x: T` | czytać obiekt wywołującego (pożyczka do odczytu) |
+| `mut x: T` | także go zmieniać: `x.append(...)`, `x[i] = ...`, `x.pole = ...` |
+| `move x: T` | przejąć go na własność; zmienna przekazana przez wywołującego przestaje być dostępna |
+
+```axiom
+fun(int) suma(xs: List<int>) { return sum(xs); }
+fun dodaj(mut xs: List<int>, x: int) { xs.append(x); }
+fun zapisz(move xs: List<int>) { ... }
+
+xs = [1, 2];
+dodaj(xs, 3);
+zapisz(move xs);                   # `move` można pominąć: decyduje parametr
+xs = [];                           # nowa wartość — zmienna znów jest dostępna
+```
+
+Błędem jest:
+
+- zmiana zwykłego parametru: przypisanie do pola lub elementu, `del`, metoda zmieniająca obiekt (także własnej
+  klasy, gdy typ jest znany) albo przekazanie go do parametru `mut`; również przez `y = x` i w lambdzie,
+- użycie zmiennej po `move`, także gdy oddano ją tylko w jednej gałęzi albo w poprzednim obiegu pętli,
+- oddanie pożyczonego parametru albo zmiennej, której używa funkcja zagnieżdżona,
+- przekazanie tego samego obiektu do `mut` i do innego parametru: `f(a, a)`,
+- zmiana kolekcji w pętli, która po niej przechodzi (chyba że zaraz potem jest `break` / `return`),
+- użycie pliku, gniazda lub bazy po `close()`, pamięci po `ffi.free` oraz `ffi.alloc` bez zwolnienia.
+
+Przypisanie `x = ...` do parametru zmienia tylko zmienną lokalną, więc `mut` nie jest potrzebne:
+`fun f(xs) { xs = list(xs); xs.append(1); }`. Liczby, `bool`, `str` i `bytes` są niezmienne, więc `move` niczego
+im nie odbiera. `this` i parametry lambd można zmieniać bez oznaczeń. Kopię daje `copy.deepcopy(x)`.
+
+Kontrola jest lokalna: nie śledzi obiektów zapisanych w polach i kolekcjach. Pamięć jest i tak zwalniana dopiero
+po zniknięciu ostatniej referencji, więc niewykryty alias nie prowadzi do odczytu zwolnionego obiektu.
+
+### 8.3 Zależności: `needs`
+
+Funkcja, która sięga poza program, deklaruje to w nagłówku, po parametrach (i po `where`):
+
+```axiom
+import http, sqlite3;
+
+fun(str) pobierz(url: str) needs net { return http.get(url).text; }
+fun zapisz_strone(url: str, baza: str) needs net, db {
+    db = sqlite3.connect(baza);
+    db.execute("INSERT INTO strony VALUES (?)", (pobierz(url),));
+}
+```
+
+| Zależność | Czego dotyczy |
+|---|---|
+| `net` | `socket`, `http` / `requests` |
+| `db` | `sqlite3.connect` |
+| `fs` | `open`, funkcje plikowe `os`, `os.path`, `shutil`, `glob`, `gzip.open`, `zipfile`, zapis wykresów |
+| `proc` | `subprocess`, `os.system` |
+| `env` | `os.getenv`, `os.environ`, `os.path.expanduser` |
+| `ffi` | funkcje `extern "C"`, `import c`, moduł `ffi` |
+
+- Użycie bez deklaracji, wprost lub przez inną funkcję, to błąd przed uruchomieniem.
+- Liczy się **użycie nazwy**, nie tylko wywołanie: `map(pobierz, adresy)` wymaga `needs net`, a funkcja, która
+  dostaje inną funkcję w parametrze, nie deklaruje niczego.
+- Klauzulę mogą mieć też `met`, `con`, metody interfejsów i właściwości (`prop x: T needs fs { ... }`). Lambda ma
+  zależności funkcji, w której powstała.
+- Kod poza funkcjami i bloki `test` mogą używać wszystkiego.
+- Metodę obiektu o nieznanym typie sprawdza interpreter w chwili wywołania (`NeedsError`).
+- Konsola, czas i liczby losowe nie są śledzone.
+
+`axiom needs plik.ax` wypisuje zależności funkcji, `axiom check --fix plik.ax` dopisuje brakujące `needs` i `mut`,
+a `reflect.signature(f).needs` podaje je w programie.
+
 ---
 
 ## 9. Klasy, struktury, interfejsy
@@ -1069,6 +1144,8 @@ dokładnie te same wersje. Zależności z gita wymagają programu `git`. Central
 > kompilatorem systemowym (MSVC `cl` / `c++`) do biblioteki w `.axcache/`; reszta działa w interpreterze
 > (`jit_status(f)` podaje powód). `axiom build plik.ax` tworzy samodzielny plik wykonywalny (interpreter +
 > skompilowane moduły), `axiom build --lib` — moduł `.axc`. Planowane: bytecode + VM i JIT na LLVM.
+
+Docelowo:
 
 | Tryb | Polecenie | Zachowanie |
 |---|---|---|
@@ -1428,14 +1505,15 @@ async fun monitoruj(zdarzenia: Channel[Zdarzenie]) {
 
 ## 15. GPU / CUDA
 
-> **Stan:** cały rozdział jest **planowany** (etap 5). Składnia `@cuda` jest przyjmowana, a użycie
-> `gpu`, `cuda` i `tensor` zgłasza `NotImplementedError`.
+> **Stan:** cały rozdział jest **planowany** (etap 5). `@cuda` i `@device` są zawsze błędem
+> zgłaszanym przed uruchomieniem programu (funkcja nie liczy zastępczo na CPU), a użycie `gpu`, `cuda` i `tensor`
+> zgłasza `NotImplementedError`.
 
 ### 15.1 Kernele
 
 ```axiom
 @cuda
-fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, C: buffer<f32>, n: i32) {
+fun dodaj_wektory(A: buffer<f32>, B: buffer<f32>, mut C: buffer<f32>, n: i32) {
     i = gpu.global_id(0);
     if i < n {
         C[i] = A[i] + B[i];
@@ -1548,7 +1626,7 @@ przekazywaniem tablic (DLPack, buffer protocol). To ułatwia stopniową migracj�
 
 ## 18. Model pamięci
 
-> **Stan:** w interpreterze obiekty są zliczane referencjami (`shared_ptr`) **bez** wykrywania cykli
+> **Stan:** w interpreterze obiekty są zliczane referencjami **bez** wykrywania cykli
 > (cykl referencji nie jest zwalniany). Wykrywanie cykli i ostrzeżenia o `spawn`: planowane.
 
 - **Obiekty `class`, `list`, `dict`...:** pamięć zarządzana, czyli zliczanie referencji z wykrywaniem cykli
@@ -1663,13 +1741,31 @@ wykonuje kod modułów, a potem każdy blok osobno (wyjątek = test niezaliczony
 Opcje: `--filter tekst` (tylko testy zawierające tekst w nazwie), `--junit raport.xml` (raport dla CI).
 Kod wyjścia jest różny od zera, gdy któryś test się nie powiódł.
 
+**Testy własności** mają listę danych, które `axiom test` losuje według typów:
+
+```axiom
+test "odwrócenie dwa razy nic nie zmienia" (xs: List<int>) {
+    assert(list(reversed(list(reversed(xs)))) == xs);
+}
+test "dzielenie" (a: int, b: int in 1 to 100) where a > b { assert(a // b >= 1); }
+```
+
+- Dane: liczby, `bool`, `str`, `bytes`, `List`, `Set`, `Dict`, `Tuple`, `T?`, unie, enumy, struktury i klasy (przez
+  typy parametrów konstruktora). `nazwa in zbiór` losuje z zakresu lub kolekcji i może używać wcześniejszych danych.
+- `where` odrzuca dane; gdy przechodzi mniej niż 1 na 20, test kończy się błędem.
+- Każdy test wykonuje się 100 razy (`--trials N`). Ziarno jest stałe, więc przebieg jest powtarzalny; inne dane daje
+  `--seed N` albo `--seed random` (wypisuje użyte ziarno).
+- Po błędzie dane są upraszczane, a raport podaje najprostszy znaleziony przykład i polecenie do powtórzenia.
+- Liczby zmiennoprzecinkowe nie obejmują `nan` ani nieskończoności.
+
 ### 22.2 Polecenia
 
 | Polecenie | Działanie |
 |---|---|
 | `axiom plik.ax`, `axiom run plik.ax` | uruchomienie skryptu |
 | `axiom` | konsola interaktywna: historia (`~/.axiom_history`), strzałki, Tab, `%time wyrażenie` |
-| `axiom check plik.ax` | sprawdzenie składni |
+| `axiom check [--fix] ścieżki` | składnia, własność (8.2) i zależności (8.3) bez uruchamiania; `--fix` dopisuje `mut` i `needs` |
+| `axiom needs ścieżki` | zależności funkcji: sieć, baza, pliki... |
 | `axiom test [ścieżki]` | testy (22.1) |
 | `axiom fmt [--check] pliki` | formatter `axfmt`: wcięcia 4 spacje według `{ }`, kontynuacje instrukcji, puste linie |
 | `axiom doc plik.ax [-o wynik]` | `axdoc`: dokumentacja Markdown z komentarzy `##` |

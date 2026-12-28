@@ -1,0 +1,55 @@
+# Wejście testu cmd_check_wlasnosc: funkcje zle* mają błąd, ok* nie.
+import copy, ffi, os;
+fun(int) suma(xs: List<int>) { return sum(xs); }
+fun dodaj(mut xs: List<int>, x: int) { xs.append(x); }
+fun zjedz(move xs: List<int>) { xs.append(1); return xs; }
+fun zle1(xs) { xs.append(1); }
+fun zle2(xs) { dodaj(xs, 1); }
+fun zle3(xs) { return zjedz(xs); }
+fun zle4() { a = [1]; b = zjedz(a); return a; }
+fun zle5(c: bool) { a = [1]; if c { zjedz(a); } return a; }
+fun zle6() { a = [1]; for i in range(0, 2) { zjedz(a); } }
+fun zle7() { a = [1]; mieszaj(a, a); }
+fun mieszaj(mut a, b) { a.extend(b); }
+fun zle8() { a = [1]; for x in a { a.append(x); } }
+fun zle9() { p = ffi.alloc(8); }
+fun zle10() needs ffi { p = ffi.alloc(8); ffi.free(p); return ffi.read(p, 1); }
+fun zle11() needs fs { f = open("x"); f.close(); return f.read(); }
+fun zle12() { a = [1]; g = () => a; b = move a; return g(); }
+fun zle13(xs) { ys = xs; ys.append(1); }
+fun zle14(xs) { f = () => xs.append(1); f(); }
+fun zle15(a) { a["x"] = 1; del a["y"]; a.b.c = 2; a.lista.append(3); }
+fun zle16() { a = [1]; try { zjedz(a); } except Exception { print(a); } }
+fun ok1(c: bool) { a = [1]; if c { zjedz(a); a = []; } return a; }
+fun ok2(xs) { xs = list(xs); xs.append(1); return xs; }
+fun ok3() { a = [1]; for x in a { if x == 1 { a.remove(x); break; } } for x in list(a) { a.remove(x); } }
+fun ok4() needs ffi { p = ffi.alloc(8); defer ffi.free(p); return ffi.read(p, 1); }
+fun ok5() needs ffi { return ffi.alloc(8); }
+fun ok6() { a = [1]; for i in range(0, 3) { a = zjedz(a); } return a; }
+fun ok7(move a) { if a is none { return 0; } return zjedz(a); }
+fun ok8() { a = [1]; b = copy.deepcopy(a); zjedz(a); return b; }
+fun ok9() { a = [1]; if len(a) > 0 { zjedz(a); return 1; } return a; }
+class Konto { saldo: int = 0; met wplac(k: int) { saldo += k; } met(int) stan() { return saldo; } met add(o) { return 1; } }
+fun zle17(k: Konto) { k.wplac(5); }
+fun ok10(k: Konto) { k.add(5); return k.stan(); }
+fun zle18(k: Konto) { k.saldo = 5; }
+fun zle19() { return os.getenv("X"); }
+fun posrednio() needs env { return os.getenv("X"); }
+fun zle20() { return posrednio(); }
+fun zle21() { return list(map(posrednio, [1])); }
+fun ok11(f) { return f(); }
+fun zle22() { x = [1]; y = move x; x.append(2); }
+fun zle23(xs = none) { if xs is none { xs = []; } xs.append(1); }
+fun zle24() { a = {1: 2}; for k in a { del a[k]; } }
+fun zle25() { a = [1]; b = [zjedz(a) for i in range(0, 2)]; }
+@cuda fun g1() { }
+@cuda(block = 2) fun g2() { }
+
+# nazwa parametru lub zmiennej lokalnej innej funkcji nie przechwytuje zmiennej modułu
+fun ok_param(xs_mod) { return len(xs_mod); }
+fun ok_lokalna() { b_mod = [5]; return b_mod; }
+fun czyta_mod() { return g_mod; }
+fun wez_mod(move q: list) { return len(q); }
+xs_mod = [1]; b_mod = [2]; g_mod = [3];
+wez_mod(move xs_mod); wez_mod(move b_mod);
+wez_mod(move g_mod);                                # błąd: czyta ją czyta_mod

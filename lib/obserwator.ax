@@ -22,7 +22,7 @@ class Obserwator {
         this.katalog = katalog; this.wzorzec = wzorzec; this.rekurencyjnie = rekurencyjnie;
         this._stan = _migawka();
     }
-    met _migawka() {
+    met _migawka() needs fs {
         migawka = {:};
         if not os.path.isdir(katalog) { return migawka; }
         for (korzen, katalogi, pliki) in os.walk(katalog) {

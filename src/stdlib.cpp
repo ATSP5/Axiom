@@ -35,7 +35,7 @@ namespace {
 int N(const char* s) { return intern(s); }
 
 Value module(const std::string& name, std::vector<std::pair<const char*, Value>> items) {
-    auto m = std::make_shared<ModuleObj>(name);
+    auto m = makeObj<ModuleObj>(name);
     for (auto& p : items) m->natives[intern(p.first)] = p.second;
     return Value::obj(m);
 }
@@ -59,7 +59,7 @@ Value argOrKw(const Args& a, size_t i, const char* name, Value d = Value()) {
 
 // ---------------------------------------------------------------- klasy natywne
 ClassObj* nativeClass(Interp& I, const char* name, NativeFn ctor, std::initializer_list<std::pair<const char*, NativeFn>> methods) {
-    auto c = std::make_shared<ClassObj>(name);
+    auto c = makeObj<ClassObj>(name);
     c->flavor = ClassFlavor::Class;
     c->ctor = ctor;
     c->mro.push_back(c.get());
@@ -75,7 +75,7 @@ Ref refOf(Interp& I, ClassObj* c) {
     return nullptr;
 }
 Value classVal(Interp& I, ClassObj* c) { return Value::obj(refOf(I, c)); }
-Value newInst(Interp& I, ClassObj* c) { return Value::obj(std::make_shared<InstanceObj>(c, refOf(I, c))); }
+Value newInst(Interp& I, ClassObj* c) { return Value::obj(makeObj<InstanceObj>(c, refOf(I, c))); }
 Value& F(const Value& inst, const char* name) {
     auto* i = as<InstanceObj>(inst);
     int id = intern(name);
@@ -978,7 +978,7 @@ Value ziAvailable(Interp& I, Value, Args& a) {
         for (auto& z : std::chrono::get_tzdb().zones) names.push_back(mkStr(std::string(z.name())));
     } catch (std::exception& e) { I.raise("OSError", std::string("available_timezones(): ") + e.what()); }
 #endif
-    auto set = std::make_shared<SetObj>();
+    auto set = makeObj<SetObj>();
     for (auto& n : names) set->d.set(n, Value());
     return Value::obj(set);
 }
@@ -1920,7 +1920,7 @@ Value stLinreg(Interp& I, Value, Args& a) {
     for (size_t i = 0; i < x.size(); i++) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) * (x[i] - mx); }
     if (sxx == 0) I.raise("ValueError", "linear_regression(): x jest stałe");
     double slope = sxy / sxx;
-    auto t = std::make_shared<TupleObj>();
+    auto t = makeObj<TupleObj>();
     t->items = {Value::flt(slope), Value::flt(my - slope * mx)};
     t->names = {intern("slope"), intern("intercept")};
     return Value::obj(t);
@@ -2255,7 +2255,7 @@ Value ftPartial(Interp& I, Value, Args& a) {
     std::vector<Value> rest(a.pos.begin() + 1, a.pos.end());
     Value kwd = mkDict();
     for (auto& kv : a.kw) as<DictObj>(kwd)->set(mkStr(nameOf(kv.first)), kv.second);
-    auto b = std::make_shared<BuiltinObj>("partial", partialCall);
+    auto b = makeObj<BuiltinObj>("partial", partialCall);
     b->data = mkTuple({a.pos[0], mkList(rest), kwd});
     return Value::obj(b);
 }
@@ -2280,7 +2280,7 @@ Value ftCache(Interp& I, Value, Args& a) {
     if (!I.isCallable(a.pos[0])) {
         return mkBuiltin("cache", [](Interp& I2, Value, Args& b) -> Value { return ftCache(I2, Value(), b); });
     }
-    auto b = std::make_shared<BuiltinObj>("cached", cachedCall);
+    auto b = makeObj<BuiltinObj>("cached", cachedCall);
     b->data = mkTuple({a.pos[0], mkDict()});
     return Value::obj(b);
 }
@@ -2345,10 +2345,10 @@ Value stdlibModule(Interp& I, const std::string& name) {
             g_tzCls->attrs[intern("utc")] = g_utc;
             // fromisoformat / strptime jako funkcje klasy (dostają klasę jako self przez data)
             for (ClassObj* c : {g_dtCls, g_dateCls}) {
-                auto fi = std::make_shared<BuiltinObj>("fromisoformat", [](Interp& I2, Value self, Args& a) -> Value { return dtFromiso(I2, self, a); });
+                auto fi = makeObj<BuiltinObj>("fromisoformat", [](Interp& I2, Value self, Args& a) -> Value { return dtFromiso(I2, self, a); });
                 fi->data = classVal(I, c);
                 c->attrs[intern("fromisoformat")] = Value::obj(fi);
-                auto sp = std::make_shared<BuiltinObj>("strptime", [](Interp& I2, Value self, Args& a) -> Value { return dtStrptime(I2, self, a); });
+                auto sp = makeObj<BuiltinObj>("strptime", [](Interp& I2, Value self, Args& a) -> Value { return dtStrptime(I2, self, a); });
                 sp->data = classVal(I, c);
                 c->attrs[intern("strptime")] = Value::obj(sp);
             }

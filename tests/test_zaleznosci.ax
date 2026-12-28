@@ -1,0 +1,28 @@
+# Zależności funkcji (needs): metody obiektów nieznanego typu sprawdza interpreter; mut i move jako zwykłe nazwy.
+import os;
+class Baza { met czytaj() needs fs { return 1; } prop rozmiar: int needs fs { get { return 2; } set { os.path.exists("x"); } } met(int) wolne() { return 3; } }
+class Pochodna(Baza) { met inne() { return 5; } }
+fun ukryte(b) { return b.czytaj(); }
+fun ukryte2(b) { return b.rozmiar; }
+fun ukryte3(mut b) { b.rozmiar = 3; }
+fun ukryte4(m) { return m.getcwd(); }
+fun ukryte5(b) { f = b.czytaj; return f(); }
+fun ukryte6() { exec("import os; os.getcwd();"); }
+fun jawne(b) needs fs { return b.czytaj() + b.rozmiar + len(ukryte7(b.czytaj)); }
+fun ukryte7(f) { f(); return "ok"; }
+fun lam(b) needs fs { g = () => b.czytaj(); return g(); }
+fun gen(b) { yield b.czytaj(); }
+b = Baza();
+for f in [ukryte, ukryte2, ukryte3, ukryte5] { try { f(b); print("BRAK BŁĘDU", f.__name__); } except NeedsError as e { print("NeedsError:", e); } }
+try { ukryte4(os); print("BRAK"); } except NeedsError as e { print(e); }
+try { ukryte6(); print("BRAK"); } except SyntaxError as e { print(e); }
+try { list(gen(b)); print("BRAK"); } except NeedsError as e { print(e); }
+print(jawne(b), lam(b), b.czytaj(), list(map(x => x.czytaj(), [b])));
+fun mut(x) { return x; } needs = 1; move = 2; mut2 = mut(needs + move);
+print(mut2, move, needs);
+fun oddaj(move xs: list, mut ys: list) { ys.extend(move xs); return ys; }
+a = [1, 2]; c = [0]; print(oddaj(move a, c), c);
+a = [9]; print(a);
+from os import getcwd as g;
+fun zle() needs env { return 1; }
+print(zle());

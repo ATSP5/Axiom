@@ -4,7 +4,7 @@ import shutil;
 import secrets;
 
 ## Katalog na pliki tymczasowe (zmienne TMPDIR / TEMP / TMP albo /tmp).
-fun(str) gettempdir() {
+fun(str) gettempdir() needs fs, env {
     for zmienna in ["TMPDIR", "TEMP", "TMP"] {
         k = os.getenv(zmienna);
         if k is not none and k != "" and os.path.isdir(k) { return k; }
@@ -12,7 +12,7 @@ fun(str) gettempdir() {
     return "/tmp" if os.path.isdir("/tmp") else ".";
 }
 
-fun(str) _nazwa(prefix: str, suffix: str, dir) {
+fun(str) _nazwa(prefix: str, suffix: str, dir) needs fs, env {
     kat = gettempdir() if dir is none else str(dir);
     while true {
         sciezka = os.path.join(kat, prefix + secrets.token_hex(6) + suffix);
@@ -21,14 +21,14 @@ fun(str) _nazwa(prefix: str, suffix: str, dir) {
 }
 
 ## Tworzy pusty plik tymczasowy i zwraca jego ścieżkę (usunięcie należy do wywołującego).
-fun(str) mkstemp(suffix: str = "", prefix: str = "tmp", dir = none) {
+fun(str) mkstemp(suffix: str = "", prefix: str = "tmp", dir = none) needs fs, env {
     sciezka = _nazwa(prefix, suffix, dir);
     f = open(sciezka, "w"); f.close();
     return sciezka;
 }
 
 ## Tworzy katalog tymczasowy i zwraca jego ścieżkę.
-fun(str) mkdtemp(suffix: str = "", prefix: str = "tmp", dir = none) {
+fun(str) mkdtemp(suffix: str = "", prefix: str = "tmp", dir = none) needs fs, env {
     sciezka = _nazwa(prefix, suffix, dir);
     os.makedirs(sciezka);
     return sciezka;
@@ -36,33 +36,33 @@ fun(str) mkdtemp(suffix: str = "", prefix: str = "tmp", dir = none) {
 
 ## Katalog tymczasowy usuwany po wyjściu z bloku: `with TemporaryDirectory() as kat { ... }`.
 class TemporaryDirectory {
-    con(suffix: str = "", prefix: str = "tmp", dir = none) { this.name = mkdtemp(suffix, prefix, dir); }
+    con(suffix: str = "", prefix: str = "tmp", dir = none) needs fs, env { this.name = mkdtemp(suffix, prefix, dir); }
     met __enter__() { return name; }
-    met __exit__(typ, wartosc, slad) { this.cleanup(); return false; }
-    met cleanup() { if os.path.isdir(name) { shutil.rmtree(name); } }
+    met __exit__(typ, wartosc, slad) needs fs { this.cleanup(); return false; }
+    met cleanup() needs fs { if os.path.isdir(name) { shutil.rmtree(name); } }
 }
 
 ## Plik tymczasowy usuwany po wyjściu z bloku: `with NamedTemporaryFile("w", suffix = ".txt") as f { f.write(...); f.name }`.
 class NamedTemporaryFile {
-    con(mode: str = "w+b", suffix: str = "", prefix: str = "tmp", dir = none, delete: bool = true) {
+    con(mode: str = "w+b", suffix: str = "", prefix: str = "tmp", dir = none, delete: bool = true) needs fs, env {
         this.name = _nazwa(prefix, suffix, dir);
         this.delete = delete;
         this._tryb = mode.replace("+", "");
         this._plik = open(name, _tryb if _tryb != "" else "w");
     }
     met write(dane) { return _plik.write(dane); }
-    met read() {
+    met read() needs fs {
         _plik.close();
         this._plik = open(name, "rb" if "b" in _tryb else "r");
         return _plik.read();
     }
     met flush() { _plik.flush(); }
-    met close() {
+    met close() needs fs {
         _plik.close();
         if delete and os.path.exists(name) { os.remove(name); }
     }
     met __enter__() { return this; }
-    met __exit__(typ, wartosc, slad) { this.close(); return false; }
+    met __exit__(typ, wartosc, slad) needs fs { this.close(); return false; }
 }
 
 test "tempfile" {

@@ -14,5 +14,6 @@
     "match": { "prefix": "match", "body": ["match ${1:wartosc} {", "\tcase ${2:wzorzec} => ${3:wynik},", "\tcase _ => ${0:inne}", "}"] },
     "Zapytanie LINQ": { "prefix": "from", "body": ["from ${1:x} in ${2:zrodlo}", "where ${3:warunek}", "select ${0:x};"] },
     "Test": { "prefix": "test", "body": ["test \"${1:opis}\" {", "\tassert(${0:warunek});", "}"] },
+    "Test własności": { "prefix": "testp", "body": ["test \"${1:opis}\" (${2:xs: List<int>}) {", "\tassert(${0:warunek});", "}"] },
     "main": { "prefix": "main", "body": ["fun main(args) {", "\t$0", "}"] }
 }

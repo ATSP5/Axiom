@@ -1,0 +1,92 @@
+## Benchmark interpretera (bez @jit). Te same obliczenia co w interp.py; porównuje je bench/run.ps1.
+import time;
+
+fun float_loop() { s = 0.0; for i in range(1, 600001) { s += 1.0 / (i * i); } return round(s, 9); }
+
+fun int_loop() {
+    i = 0; s = 0;
+    while i < 500000 {
+        if i % 3 == 0 { s += i; } else { s -= 1; }
+        i += 1;
+    }
+    return s;
+}
+
+fun fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+fun calls() { return fib(22); }
+
+fun(int) fib_t(n: int) { if n < 2 { return n; } return fib_t(n - 1) + fib_t(n - 2); }
+fun typed_calls() { return fib_t(22); }
+
+fun sieve() {
+    n = 200000;
+    p = [true] * (n + 1);
+    p[0] = false; p[1] = false;
+    i = 2;
+    while i * i <= n {
+        if p[i] { for j in range(i * i, n + 1, i) { p[j] = false; } }
+        i += 1;
+    }
+    c = 0;
+    for x in p { if x { c += 1; } }
+    return c;
+}
+
+fun dicts() {
+    d = {:};
+    for i in range(0, 150000) { k = i % 1000; d[k] = d.get(k, 0) + i; }
+    t = 0;
+    for k in d { t += d[k]; }
+    return t;
+}
+
+fun strings() {
+    parts = [];
+    for i in range(0, 60000) { parts.append(str(i) + "x"); }
+    s = "-".join(parts);
+    words = {:};
+    for w in s.split("-") { words[w] = len(w); }
+    return len(s) + len(words);
+}
+
+class Vec {
+    x: f64; y: f64;
+    con(x, y) { this.x = x; this.y = y; }
+    met dot(o) { return this.x * o.x + this.y * o.y; }
+    met move(d) { this.x += d; this.y -= d; }
+}
+fun objects() {
+    a = Vec(1.0, 2.0); b = Vec(3.0, 4.0); s = 0.0;
+    for i in range(0, 60000) { s += a.dot(b); a.move(0.5); }
+    return s;
+}
+
+fun matmul() {
+    n = 45;
+    a = [[i * j % 7 for j in range(0, n)] for i in range(0, n)];
+    b = [[i + j for j in range(0, n)] for i in range(0, n)];
+    c = [[0] * n for i in range(0, n)];
+    for i in range(0, n) {
+        for j in range(0, n) {
+            s = 0;
+            for k in range(0, n) { s += a[i][k] * b[k][j]; }
+            c[i][j] = s;
+        }
+    }
+    return c[n - 1][n - 1];
+}
+
+fun functional() {
+    xs = [(i * 7919) % 100003 for i in range(0, 60000)];
+    ys = sorted(xs, key = v => -v);
+    f = v => v * 2 + 1;
+    t = 0;
+    for y in ys { t += f(y); }
+    return t + ys[0];
+}
+
+for f in [float_loop, int_loop, calls, typed_calls, sieve, dicts, strings, objects, matmul, functional] {
+    best = 1e9; r = none;
+    for k in range(0, 5) { t = time.perf_counter(); r = f(); best = min(best, time.perf_counter() - t); }
+    print(f"{f.__name__};{best * 1000:.3f};{r}");
+}
