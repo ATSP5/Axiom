@@ -17,6 +17,9 @@
 #else
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace ax {
@@ -866,6 +869,16 @@ int wmain(int argc, wchar_t** wargv) {
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     std::string exe = argv[0];
+#ifdef __APPLE__
+    char full[4096];
+    uint32_t len = sizeof full;
+    if (_NSGetExecutablePath(full, &len) == 0) exe = full;
+#else
+    std::error_code ec;
+    const auto self = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) exe = self.string();
+#endif
+    g_selfExe = exe;
     size_t s = exe.find_last_of('/');
     int rc = realMain(args, s == std::string::npos ? "" : exe.substr(0, s));
     std::fflush(stdout);

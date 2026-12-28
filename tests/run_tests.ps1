@@ -40,6 +40,24 @@ function Invoke-Axiom([string[]]$argList, [string]$stdinText) {
     return ($outTask.Result + $errTask.Result + "[exit $($p.ExitCode)]`n") -replace "`r`n", "`n"
 }
 
+# Funkcje matematyczne różnych systemów różnią się na ostatnich cyfrach. Zgodność z dokładnością 1e-9 wystarcza,
+# ale tylko dla liczb zapisanych z co najmniej 15 cyframi; reszta tekstu musi być identyczna.
+$number = '\d+\.\d+(?:e[+-]?\d+)?'
+function Test-Same([string]$a, [string]$e) {
+    if ($a -ceq $e) { return $true }
+    if (($a -replace $number, '#') -cne ($e -replace $number, '#')) { return $false }
+    $x = [regex]::Matches($a, $number); $y = [regex]::Matches($e, $number)
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    for ($i = 0; $i -lt $x.Count; $i++) {
+        $p = $x[$i].Value; $q = $y[$i].Value
+        if ($p -ceq $q) { continue }
+        $digits = [Math]::Max((($p -replace 'e.*', '') -replace '\.', '').TrimStart('0').Length, (($q -replace 'e.*', '') -replace '\.', '').TrimStart('0').Length)
+        $u = [double]::Parse($p, $inv); $v = [double]::Parse($q, $inv)
+        if ($digits -lt 15 -or [Math]::Abs($u - $v) -gt 1e-9 * [Math]::Max([Math]::Abs($u), [Math]::Abs($v))) { return $false }
+    }
+    return $true
+}
+
 $cases = @()
 foreach ($t in Get-ChildItem -Filter "test_*.ax" | Sort-Object Name) { $cases += ,@($t, "script") }
 foreach ($t in Get-ChildItem -Filter "repl_*.in" | Sort-Object Name) { $cases += ,@($t, "repl") }
@@ -63,13 +81,15 @@ foreach ($c in $cases) {
         continue
     }
     $expected = [IO.File]::ReadAllText($expectedFile) -replace "`r`n", "`n"
-    if ($actual -eq $expected) { $ok++; Write-Host "OK        $($t.Name)" }
+    if (Test-Same $actual $expected) { $ok++; Write-Host "OK        $($t.Name)" }
     else {
         $fail++
         Write-Host "BŁĄD      $($t.Name)" -ForegroundColor Red
         $a = $actual -split "`n"; $e = $expected -split "`n"
         for ($i = 0; $i -lt [Math]::Max($a.Count, $e.Count); $i++) {
-            if ($a[$i] -ne $e[$i]) { Write-Host "  linia $($i+1):`n    oczekiwano: $($e[$i])`n    otrzymano:  $($a[$i])"; break }
+            if (-not (Test-Same "$($a[$i])" "$($e[$i])")) { Write-Host "  linia $($i+1):`n    oczekiwano: $($e[$i])`n    otrzymano:  $($a[$i])"
+                if ($env:GITHUB_ACTIONS) { Write-Host "::error title=$($t.Name)::linia $($i+1): oczekiwano: $($e[$i]) | otrzymano: $($a[$i])" }
+                break }
         }
     }
 }

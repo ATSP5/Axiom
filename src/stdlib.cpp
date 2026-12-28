@@ -10,7 +10,10 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <memory>
 #include <random>
 #include <regex>
 #include <thread>
@@ -820,10 +823,10 @@ Value dtTimestamp(Interp& I, Value self, Args&) {
 }
 
 // ---------------------------------------------------------------- strefy czasowe
-// tzinfo: none (czas lokalny bez strefy), timezone (stałe przesunięcie) albo ZoneInfo (baza IANA przez
-// std::chrono::tzdb; w MSVC baza pochodzi z ICU systemu Windows 10+). datetime ze strefą trzyma czas ścienny
+// tzinfo: none (czas lokalny bez strefy), timezone (stałe przesunięcie) albo ZoneInfo (baza IANA:
+// w MSVC std::chrono::tzdb z ICU systemu Windows 10+, gdzie indziej pliki systemowe). datetime ze strefą trzyma czas ścienny
 // (jak w Pythonie); porównania, odejmowanie i timestamp() liczą w UTC.
-#if defined(_MSC_VER) || (defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L)
+#ifdef _MSC_VER
 #define AX_TZDB 1
 #endif
 ClassObj* g_tzCls = nullptr;
@@ -844,6 +847,145 @@ const std::chrono::time_zone* zoneOf(Interp& I, const std::string& key) {
     catch (std::exception&) { I.raise("KeyError", "ZoneInfo: nieznana strefa czasowa '" + key + "' (np. 'Europe/Warsaw', 'UTC')"); }
     cache[key] = z;
     return z;
+}
+#else
+// Linux i macOS: pliki TZif z systemowej bazy stref. std::chrono::tzdb nie ma w libc++ i GCC przed 14, a w GCC 15 podaje
+// złe przesunięcia części stref (np. America/Sao_Paulo).
+struct ZoneInfoAt { int64_t off = 0; std::string abbrev; };
+struct ZoneFile {
+    struct Rule { char kind = 0; int m = 0, w = 0, d = 0; int64_t time = 7200; };
+    std::vector<int64_t> at;
+    std::vector<unsigned char> idx;
+    std::vector<ZoneInfoAt> types;
+    // reguła na czas po ostatniej zmianie zapisanej w pliku, np. CET-1CEST,M3.5.0,M10.5.0/3
+    bool tail = false, dst = false;
+    ZoneInfoAt std_, dst_;
+    Rule start, end;
+
+    static int64_t daysFrom(int64_t y, int m, int d) {      // dni od 1970-01-01
+        y -= m <= 2;
+        const int64_t era = floorDiv(y, 400), yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    }
+    static int64_t yearOf(int64_t days) {
+        int64_t y = 1970 + floorDiv(days, 366);
+        while (daysFrom(y + 1, 1, 1) <= days) y++;
+        while (daysFrom(y, 1, 1) > days) y--;
+        return y;
+    }
+    static int64_t when(const Rule& r, int64_t y) {         // chwila zmiany: czas ścienny w sekundach
+        const bool leap = daysFrom(y, 3, 1) - daysFrom(y, 2, 1) == 29;
+        int64_t day;
+        if (r.kind == 'M') {
+            const int64_t first = daysFrom(y, r.m, 1), next = r.m == 12 ? daysFrom(y + 1, 1, 1) : daysFrom(y, r.m + 1, 1);
+            const int64_t wd = ((first + 4) % 7 + 7) % 7;     // 1970-01-01 to czwartek
+            day = first + (r.d - wd + 7) % 7 + (r.w - 1) * 7;
+            while (day >= next) day -= 7;
+        } else if (r.kind == 'J') day = daysFrom(y, 1, 1) + r.d - 1 + (leap && r.d >= 60 ? 1 : 0);
+        else day = daysFrom(y, 1, 1) + r.d;
+        return day * 86400 + r.time;
+    }
+    ZoneInfoAt utc(int64_t t) const {
+        if (!at.empty() && (t < at.back() || !tail)) {
+            const size_t k = (size_t)(std::upper_bound(at.begin(), at.end(), t) - at.begin());
+            return types[k ? idx[k - 1] : 0];
+        }
+        if (!tail) return types[0];
+        if (!dst) return std_;
+        const int64_t y = yearOf(floorDiv(t + std_.off, 86400));
+        const int64_t a = when(start, y) - std_.off, b = when(end, y) - dst_.off;
+        return (a < b ? t >= a && t < b : t >= a || t < b) ? dst_ : std_;
+    }
+    ZoneInfoAt local(int64_t s, int fold) const {
+        const ZoneInfoAt a = utc(s - 86400), b = utc(s + 86400);
+        const ZoneInfoAt x = utc(s - a.off), y = utc(s - b.off);
+        const bool okA = x.off == a.off, okB = y.off == b.off;
+        if (okA != okB) return okA ? x : y;
+        return a.off == b.off ? x : fold ? b : a;            // godzina powtórzona albo pominięta
+    }
+
+    bool parseTail(const std::string& s) {
+        size_t p = 0;
+        auto name = [&] {
+            std::string n;
+            if (p < s.size() && s[p] == '<') { for (p++; p < s.size() && s[p] != '>'; p++) n += s[p]; p++; }
+            else while (p < s.size() && std::isalpha((unsigned char)s[p])) n += s[p++];
+            return n;
+        };
+        auto num = [&] { int64_t v = 0; while (p < s.size() && std::isdigit((unsigned char)s[p])) v = v * 10 + (s[p++] - '0'); return v; };
+        auto time = [&] {
+            int64_t sign = 1, v = 0;
+            if (p < s.size() && (s[p] == '-' || s[p] == '+')) sign = s[p++] == '-' ? -1 : 1;
+            v = num() * 3600;
+            if (p < s.size() && s[p] == ':') { p++; v += num() * 60; }
+            if (p < s.size() && s[p] == ':') { p++; v += num(); }
+            return sign * v;
+        };
+        auto rule = [&](Rule& r) {
+            if (p >= s.size() || s[p] != ',') return false;
+            p++;
+            if (p < s.size() && s[p] == 'M') { r.kind = 'M'; p++; r.m = (int)num(); p++; r.w = (int)num(); p++; r.d = (int)num(); if (r.m < 1 || r.m > 12) return false; }
+            else { r.kind = 'D'; if (p < s.size() && s[p] == 'J') { r.kind = 'J'; p++; } r.d = (int)num(); }
+            if (p < s.size() && s[p] == '/') { p++; r.time = time(); }
+            return true;
+        };
+        std_.abbrev = name();
+        if (std_.abbrev.empty() || p >= s.size()) return false;
+        std_.off = -time();
+        if (p >= s.size()) return true;
+        dst_.abbrev = name();
+        dst_.off = p < s.size() && s[p] != ',' ? -time() : std_.off + 3600;
+        return dst = rule(start) && rule(end);
+    }
+    bool parse(const std::string& f) {
+        size_t p = 0;
+        auto be = [&](size_t n) {
+            uint64_t v = 0;
+            for (size_t k = 0; k < n; k++) v = v << 8 | (p + k < f.size() ? (unsigned char)f[p + k] : 0);
+            p += n;
+            return n == 4 ? (int64_t)(int32_t)(uint32_t)v : (int64_t)v;
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            if (f.compare(p, 4, "TZif") != 0) return false;
+            const bool v2 = f.size() > p + 4 && f[p + 4] >= '2';
+            p += 20;
+            int64_t c[6];                                    // isut, isstd, leap, time, type, char
+            for (auto& x : c) { x = be(4); if (x < 0 || x > (int64_t)f.size()) return false; }
+            const size_t w = pass ? 8 : 4;
+            if (!pass && v2) { p += (size_t)(c[3] * 5 + c[4] * 6 + c[5] + c[2] * 8 + c[1] + c[0]); if (p >= f.size()) return false; continue; }
+            for (int64_t k = 0; k < c[3]; k++) at.push_back(be(w));
+            for (int64_t k = 0; k < c[3]; k++) idx.push_back((unsigned char)be(1));
+            std::vector<size_t> ab;
+            for (int64_t k = 0; k < c[4]; k++) { ZoneInfoAt z; z.off = be(4); be(1); ab.push_back((size_t)be(1)); types.push_back(z); }
+            if (p + (size_t)c[5] > f.size() || types.empty()) return false;
+            for (size_t k = 0; k < types.size(); k++) if (ab[k] < (size_t)c[5]) types[k].abbrev = f.c_str() + p + ab[k];
+            for (unsigned char k : idx) if (k >= types.size()) return false;
+            p += (size_t)(c[5] + c[2] * (int64_t)(w + 4) + c[1] + c[0]);
+            if (pass && p < f.size() && f[p] == '\n') { const size_t e = f.find('\n', p + 1); if (e != std::string::npos) tail = parseTail(f.substr(p + 1, e - p - 1)); }
+            return true;
+        }
+        return false;
+    }
+};
+std::string zoneDir() {
+    std::error_code ec;
+    for (const char* d : {"/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/lib/zoneinfo"}) if (std::filesystem::is_directory(d, ec)) return d;
+    return "";
+}
+const ZoneFile* zoneOf(Interp& I, const std::string& key) {
+    static std::map<std::string, std::unique_ptr<ZoneFile>> cache;
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second.get();
+    const std::string dir = zoneDir();
+    if (dir.empty()) I.raise("OSError", "ZoneInfo: brak systemowej bazy stref czasowych (zainstaluj pakiet tzdata)");
+    auto z = std::make_unique<ZoneFile>();
+    std::string data;
+    if (!key.empty() && key[0] != '/' && key.find("..") == std::string::npos) {
+        std::ifstream f(dir + "/" + key, std::ios::binary);
+        data.assign(std::istreambuf_iterator<char>(f), {});
+    }
+    if (!z->parse(data)) I.raise("KeyError", "ZoneInfo: nieznana strefa czasowa '" + key + "' (np. 'Europe/Warsaw', 'UTC')");
+    return (cache[key] = std::move(z)).get();
 }
 #endif
 
@@ -884,7 +1026,11 @@ int64_t tzOffset(Interp& I, const Value& tz, int64_t micros, bool isUtc, std::st
         if (name) *name = inf.abbrev;
         return inf.offset.count();
 #else
-        I.raise("NotImplementedError", "ZoneInfo: ta wersja biblioteki C++ nie ma bazy stref czasowych (std::chrono::tzdb)");
+        const ZoneFile* z = zoneOf(I, I.str(F(tz, "key")));
+        const int64_t s = floorDiv(micros, 1000000);
+        const ZoneInfoAt inf = isUtc ? z->utc(s) : z->local(s, fold);
+        if (name) *name = inf.abbrev;
+        return inf.off;
 #endif
     }
     I.raise("TypeError", "tzinfo musi być timezone albo ZoneInfo, nie '" + I.typeName(tz) + "'");
@@ -961,11 +1107,7 @@ Value tzHash(Interp& I, Value self, Args&) {
 Value ziCtor(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "ZoneInfo");
     std::string key = argStr(I, a, 0, "ZoneInfo");
-#ifdef AX_TZDB
     zoneOf(I, key);
-#else
-    I.raise("NotImplementedError", "ZoneInfo: ta wersja biblioteki C++ nie ma bazy stref czasowych (std::chrono::tzdb)");
-#endif
     Value v = newInst(I, g_ziCls);
     F(v, "key") = mkStr(key);
     return v;
@@ -977,6 +1119,16 @@ Value ziAvailable(Interp& I, Value, Args& a) {
     try {
         for (auto& z : std::chrono::get_tzdb().zones) names.push_back(mkStr(std::string(z.name())));
     } catch (std::exception& e) { I.raise("OSError", std::string("available_timezones(): ") + e.what()); }
+#else
+    const std::string dir = zoneDir();
+    std::error_code ec;
+    if (!dir.empty()) for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string rel = it->path().string().substr(dir.size() + 1);
+        if (it->is_directory(ec)) { if (rel == "posix" || rel == "right") it.disable_recursion_pending(); continue; }
+        std::ifstream f(it->path(), std::ios::binary);
+        char m[4] = {};
+        if (f.read(m, 4) && std::memcmp(m, "TZif", 4) == 0 && rel != "posixrules" && rel != "localtime") names.push_back(mkStr(rel));
+    }
 #endif
     auto set = makeObj<SetObj>();
     for (auto& n : names) set->d.set(n, Value());

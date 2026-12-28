@@ -1,4 +1,8 @@
 // Axiom — współprogramy na włóknach.
+#ifdef __APPLE__      // ucontext na macOS wymaga tych definicji przed pierwszym nagłówkiem
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#endif
 #include "coro.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN

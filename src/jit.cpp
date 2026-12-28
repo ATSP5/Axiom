@@ -1639,7 +1639,7 @@ bool compileNative(Interp& I, const std::string& src, bool fast, std::string& li
     std::string cmd = "cl /nologo /utf-8 /std:c++17 /O2 /EHsc /MT /LD " + std::string(fast ? "/fp:fast " : "") + "/Fo\"" + base + ".obj\" /Fe\"" + tmpLib + "\" \"" + cpp +
                       "\" /link /NOLOGO /INCREMENTAL:NO /NOIMPLIB /NOEXP";
 #else
-    std::string cmd = tool.cxx + " -std=c++17 -O2 " + (fast ? "-ffast-math " : "") + "-shared -fPIC -o '" + tmpLib + "' '" + cpp + "' -lpthread";
+    std::string cmd = tool.cxx + " -std=c++17 -O2 -ffp-contract=off " + (fast ? "-ffast-math " : "") + "-shared -fPIC -o '" + tmpLib + "' '" + cpp + "' -lpthread";
 #endif
     int rc = runTool(cmd, log);
     bool ok = rc == 0 && fs::exists(fs::u8path(tmpLib), ec);
