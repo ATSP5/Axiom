@@ -1,0 +1,19 @@
+fill native przypadki: 9 błędy: 3 różnice: 0
+step native przypadki: 6 błędy: 2 różnice: 0
+cond native przypadki: 4 błędy: 0 różnice: 0
+row native przypadki: 6 błędy: 2 różnice: 0
+col native przypadki: 6 błędy: 2 różnice: 0
+diag native przypadki: 3 błędy: 1 różnice: 0
+shift native przypadki: 5 błędy: 1 różnice: 0
+lst native przypadki: 3 błędy: 0 różnice: 0
+mat2 native przypadki: 3 błędy: 1 różnice: 0
+vec1 native przypadki: 2 błędy: 1 różnice: 0
+moved native przypadki: 2 błędy: 1 różnice: 0
+reassigned native przypadki: 2 błędy: 1 różnice: 0
+part native przypadki: 2 błędy: 0 różnice: 0
+f32s native przypadki: 2 błędy: 1 różnice: 0
+i32s native przypadki: 1 błędy: 0 różnice: 0
+widok z krokiem native przypadki: 3 błędy: 1 różnice: 0
+widok kolumny native przypadki: 2 błędy: 0 różnice: 0
+[true, true, true, true, true, true, true, true, true, true, true]
+[exit 0]

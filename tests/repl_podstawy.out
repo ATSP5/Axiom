@@ -1,4 +1,4 @@
-Axiom 0.2.0 (etap 1: Axiom Core — interpreter)
+Axiom 0.3.0 (etap 1: Axiom Core — interpreter)
 Wpisz exit() aby zakończyć. Bloki w { } mogą obejmować wiele linii;
 w konsoli ';' po ostatniej instrukcji można pominąć. Strzałki: historia i edycja,
 Tab: podpowiedzi, %time <wyrażenie>: pomiar czasu.

@@ -1,0 +1,56 @@
+## A practical script: read a log file, summarize it and save the result as JSON.
+## Functions that touch files say so with `needs fs`; `axiom needs log_report.ax` lists them.
+import json;
+import re;
+import pathlib;
+import tempfile;
+from collections import Counter;
+
+record Entry(time: str, level: str, service: str, ms: int);
+
+const LINE = re.compile(r"^(\S+) \[(\w+)\] (\w+): .*?(\d+) ms$");
+
+fun write_sample(path: str) needs fs {
+    with open(path, "w") as f {
+        f.write("10:00:01 [INFO] api: GET /users 12 ms\n");
+        f.write("10:00:02 [ERROR] db: query failed after 950 ms\n");
+        f.write("this line is damaged\n");
+        f.write("10:00:05 [INFO] api: GET /orders 48 ms\n");
+        f.write("10:00:07 [ERROR] api: POST /orders timed out after 3000 ms\n");
+    }
+}
+
+# a generator: the file is read line by line, never as a whole
+fun entries(path: str) needs fs {
+    with open(path) as f {
+        for line in f {
+            m = LINE.match(line.strip());
+            if m is none { continue; }
+            time, level, service, ms = m.groups();
+            yield Entry(time, level, service, int(ms));
+        }
+    }
+}
+
+fun summarize(items: list[Entry]) {
+    slowest = items.max_by(_.ms);
+    by_service = from e in items
+                 group e by e.service into g
+                 orderby g.key
+                 select (service = g.key, count = g.count(), average = g.average(_.ms));
+    return {
+        "levels": dict(Counter([e.level for e in items])),
+        "services": {s.service: {"count": s.count, "average_ms": s.average} for s in by_service},
+        "slowest": f"{slowest.service} at {slowest.time} ({slowest.ms} ms)"
+    };
+}
+
+with tempfile.TemporaryDirectory() as folder {
+    log = pathlib.Path(folder) / "app.log";
+    write_sample(str(log));
+    report = summarize(list(entries(str(log))));
+
+    out = log.with_suffix(".json");
+    out.write_text(json.dumps(report, indent = 2));
+    print(out.name, "=", out.read_text());
+}

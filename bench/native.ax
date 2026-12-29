@@ -1,0 +1,93 @@
+## @jit functions compared with the same algorithms in C++ (native.cpp); see native.ps1.
+import time;
+import math;
+
+@jit
+fun(f64) basel(n: int) { s = 0.0; for i in 1 to n { s += 1.0 / (i * i); } return s; }
+
+@jit
+fun(int) primes(n: int) {
+    count = 0;
+    for k in 2 to n {
+        d = 2; prime = true;
+        while d * d <= k { if k % d == 0 { prime = false; break; } d += 1; }
+        if prime { count += 1; }
+    }
+    return count;
+}
+
+@jit
+fun(int) fib(n: int) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+
+@jit
+fun(int) mandel(n: int) {
+    total = 0;
+    for j in range(n) { for i in range(n) {
+        cx = i * 3.0 / n - 2.0; cy = j * 3.0 / n - 1.5;
+        x = 0.0; y = 0.0; k = 0;
+        while k < 200 and x * x + y * y < 4.0 { t = x * x - y * y + cx; y = 2.0 * x * y + cy; x = t; k += 1; }
+        total += k;
+    } }
+    return total;
+}
+
+@jit
+fun(int) collatz(n: int) {
+    best = 0;
+    for i in range(1, n) {
+        x = i; c = 0;
+        while x != 1 { if x % 2 == 0 { x = x // 2; } else { x = 3 * x + 1; } c += 1; }
+        if c > best { best = c; }
+    }
+    return best;
+}
+
+@jit
+fun(f64) matmul(a: tensor<f64, ?, ?>, b: tensor<f64, ?, ?>, mut c: tensor<f64, ?, ?>) {
+    n = a.shape[0];
+    for i in range(n) { for k in range(n) { x = a[i, k]; for j in range(n) { c[i, j] += x * b[k, j]; } } }
+    return c[n - 1, n - 1];
+}
+
+@jit
+fun(f64) dot(a: tensor<f64, ?>, b: tensor<f64, ?>) { s = 0.0; for i in range(len(a)) { s += a[i] * b[i]; } return s; }
+
+@jit
+fun(f64) stencil(mut u: tensor<f64, ?, ?>, mut v: tensor<f64, ?, ?>, steps: int) {
+    n = u.shape[0]; m = u.shape[1];
+    for s in range(steps) {
+        for i in range(1, n - 1) { for j in range(1, m - 1) { v[i, j] = u[i, j] + 0.2 * (u[i - 1, j] + u[i + 1, j] + u[i, j - 1] + u[i, j + 1] - 4.0 * u[i, j]); } }
+        for i in range(1, n - 1) { for j in range(1, m - 1) { u[i, j] = v[i, j]; } }
+    }
+    return u[n // 2, m // 2];
+}
+
+@jit
+fun(int) sieve(mut p: List<int>) {
+    n = len(p) - 1; i = 2; c = 0;
+    while i * i <= n { if p[i] != 0 { for j in range(i * i, n + 1, i) { p[j] = 0; } } i += 1; }
+    for x in p { c += x; }
+    return c - 2;
+}
+@jit
+fun(f64) tiny(x: f64) { return x * 2.0 + 1.0; }
+
+fun bench(name, f) {
+    f(); best = 1e9; r = none;
+    for k in range(5) { t = time.perf_counter(); r = f(); best = min(best, time.perf_counter() - t); }
+    print(f"{name};{best * 1000:.4f};{r}");
+}
+bench("basel", () => basel(20_000_000));
+bench("primes", () => primes(400_000));
+bench("fib", () => fib(35));
+bench("mandel", () => mandel(400));
+bench("collatz", () => collatz(500_000));
+A = tensor.ones<f64>(300, 300) * 1.5; B = tensor.ones<f64>(300, 300) * 0.5;
+bench("matmul", () => matmul(A, B, tensor.zeros<f64>(300, 300)));
+X = tensor.ones<f64>(2_000_000) * 0.5; Y = tensor.ones<f64>(2_000_000) * 3.0;
+bench("dot", () => dot(X, Y));
+fun sten() { U = tensor.zeros<f64>(400, 400); U[1, :] = 1.0; return stencil(U, tensor.zeros<f64>(400, 400), 50); }
+bench("stencil", sten);
+bench("sieve", () => sieve([1] * 1_000_001));
+fun calls() { s = 0.0; for i in range(200_000) { s += tiny(0.5); } return s; }
+bench("jitcall", calls);

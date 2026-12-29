@@ -30,6 +30,12 @@ jobs:
         shell: pwsh
         run: ./tests/run_tests.ps1
 
+      - name: Testy bez maszyny rejestrowej (sam interpreter drzewa)
+        shell: pwsh
+        env:
+          AXIOM_VM: "0"
+        run: ./tests/run_tests.ps1
+
       - name: Testy w języku Axiom (axiom test)
         shell: pwsh
         run: |

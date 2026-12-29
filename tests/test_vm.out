@@ -1,0 +1,39 @@
+6 10 40 70 20 14 7 4 [2]
+AttributeError: obiekt typu 'A' nie ma atrybutu 'nope'
+TypeError: con() przyjmuje 1 argumentów pozycyjnych, podano 3
+TypeError: con() brak wymaganego argumentu 'n'
+AttributeError: obiekt typu 'A' nie ma atrybutu 'fresh'
+(1, 2, 3) (1, 2, 9) (2, 1, 3) TypeError: d() brak wymaganego argumentu 'x' TypeError: d() nie przyjmuje argumentu nazwanego 'q' TypeError: z: oczekiwano typu int, otrzymano str ('s') TypeError: d() otrzymało wiele wartości dla argumentu 'x'
+[1, 2] [1, 2]
+NameError: nazwa 'u' nie jest zdefiniowana
+[0, 2, 0, 1, 'else']
+([2, 3], 4, [4, 3, 2, 1], [1, 2]) ('bc', 'd', 'dcba', 'ab') ('ół', 'w', 'włóż', 'żó') ((2, 3), 3, (3, 2, 1), (1, 2))
+IndexError: indeks listy poza zakresem KeyError: 'b' IndexError: indeks tekstu poza zakresem ZeroDivisionError: dzielenie całkowite przez zero TypeError: obiekt typu 'int' nie obsługuje indeksowania
+(5, 9, -14, -3.5, -4, -1, 49, false, false, -7) (9.5, 5.5, 15.0, 3.75, 3.0, 1.5, 56.25, false, false, -7.5) (1180591620717411303427, 1180591620717411303421, 3541774862152233910272, 3.935305402391371e+20, 393530540239137101141, 1, 1393796574908163946345982392040522594123776, false, false, -1180591620717411303424) (9223372036854775809, 9223372036854775805, 18446744073709551614, 4.611686018427388e+18, 4611686018427387903, 1, 85070591730234615847396907784232501249, false, false, -9223372036854775807) (-4, -10, -21, -2.3333333333333335, -3, 2, 49, true, false, 7) TypeError: nieobsługiwane typy dla operatora '+': 'str' i 'int'
+18446744073709551616 5.0 TypeError: nieobsługiwane typy dla operatora '+': 'str' i 'int'
+([3, 9, 15], {0: 0, 1: 1, 2: 4}, [0, 1], [(0, 'a'), (0, 'b'), (1, 'a'), (1, 'b')])
+(1, 2.5, 1, 1) (-3, 2, 3, 2) (-9223372036854775808, 0, 9223372036854775808, 20)
+({'ab': 1, 'abcd': 2, 'abcde': 3}, 2, 3, 'abcd')
+cba ćłóżaz
+[1, 2, 1, 2]
+NameError: nazwa 'a2' nie jest zdefiniowana
+('P7', false, true, 3, 15)
+TypeError: <lambda>() brak wymaganego argumentu 'k'
+ok
+AttributeError: obiekt typu 'list' nie ma atrybutu 'foo'
+IndexError: indeks listy poza zakresem
+390 45150 7730
+rec
+koniec 0
+rec
+koniec 0
+rec
+koniec 0
+rec
+koniec 0
+rec
+koniec 0
+26390
+4378 3
+{'a': 2, 'b': 1, 'c': 1} {'q': 2} {'a': 1, 'b': 2}
+[exit 0]

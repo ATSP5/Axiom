@@ -111,6 +111,8 @@ struct FuncDecl {
     std::unordered_set<int> globals, nonlocals;
     int line = 0;
     int8_t simple = -1;            // fast.h: computeSimple
+    uint8_t vmState = 0;           // vm.cpp: 1 przetłumaczona, 2 zostaje w interpreterze drzewa
+    void* vm = nullptr;            // VmCode
     uint8_t needs = 0;             // zależności (Need); lambda dziedziczy je po otaczającej funkcji
     bool hasNeeds = false;         // klauzula needs jest w źródle
     int needsLine = 0, needsCol = 0;   // miejsce na nazwy zależności (axiom check --fix)

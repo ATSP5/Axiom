@@ -90,17 +90,14 @@ AX_INLINE bool coerceFast(Value& v, TypeNode* t) {
 // ---------------------------------------------------------------- argumenty wywołań (wektory z puli)
 struct ArgsLease {
     Args* a;
-    static std::vector<Args*>& pool() { static auto* p = new std::vector<Args*>(); return *p; }
-    ArgsLease() {
-        auto& p = pool();
-        if (p.empty()) a = new Args();
-        else { a = p.back(); p.pop_back(); }
-    }
+    static inline Args* pool[256] = {};
+    static inline int count = 0;
+    ArgsLease() { a = count ? pool[--count] : new Args(); }
     ~ArgsLease() {
         a->pos.clear();
         a->kw.clear();
-        if (a->pos.capacity() > 64 || pool().size() >= 256) delete a;
-        else pool().push_back(a);
+        if (a->pos.capacity() > 64 || count >= 256) delete a;
+        else pool[count++] = a;
     }
     ArgsLease(const ArgsLease&) = delete;
     ArgsLease& operator=(const ArgsLease&) = delete;

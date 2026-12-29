@@ -36,6 +36,10 @@ struct Frame {
     EnvRef env = nullptr;   // debugger: zasięg ostatnio wykonywanej instrukcji w tej ramce
 };
 
+// Rejestry maszyny (vm.cpp): fragment pamięci, w którym okna kolejnych wywołań nakładają się na argumenty.
+// Rejestry od top w górę są wolne (nie trzymają obiektów). Każde zadanie (sched.cpp) ma własny stos.
+struct VmStack { Value* chunk = nullptr; Value* top = nullptr; Value* end = nullptr; };
+
 struct GenIter { Value src; int64_t i = 0; bool next = false; };   // przejście po wartości; next: src ma __next__
 struct GenStep {
     Node* node;                 // blok, while, for albo yield from
@@ -87,6 +91,7 @@ struct Interp {
 
     // stan
     std::vector<Frame> frames;
+    VmStack vs;
     int curLine = 0;
     const std::string* curFile = nullptr;
     Sig sig = Sig::None;
@@ -141,6 +146,7 @@ struct Interp {
     bool asAttribute(const Value& dec, Value& out);   // dekorator będący atrybutem (pochodna Attribute)
     // pokrycie kodu (axiom test --coverage, coverage.cpp)
     bool coverage = false;
+    bool vmFree() const { return !g_debugHook && !coverage && !profiling; }   // instrukcji nie trzeba śledzić pojedynczo
     std::unordered_map<std::string, std::set<int>> covLines;
     std::unordered_map<std::string, std::map<int, int64_t>> covHits;
     std::unordered_map<FuncDecl*, ProfEntry> prof;
@@ -226,6 +232,8 @@ struct Interp {
     Value callMethodE(const Value& obj, int name, Args& a);
     Value instantiateE(ClassObj* c, const Ref& cref, Args& a);
     Value evalCall(Node* e, const EnvRef& env);
+    Value superCallE(Node* callee, Args& a);             // super().metoda(...) w bieżącej metodzie
+    Value makeRange(const Value& a, const Value& b, const Value& st, bool inclusive);
     Value evalCallSlow(Node* e, const EnvRef& env);      // evalBinary, evalCall... oddają błąd jak evalE
     // funkcja prosta (fast.h): argumenty trafiają od razu do zasięgu wywołania
     Value callSimpleE(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName = -1);

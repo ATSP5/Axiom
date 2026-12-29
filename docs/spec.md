@@ -10,7 +10,7 @@
 
 Rozszerzenie plików: `.ax`. Kodowanie źródeł: UTF-8.
 
-> **Stan implementacji (interpreter etapu 1, wersja 0.2).** Specyfikacja opisuje język docelowy.
+> **Stan implementacji (interpreter etapu 1, wersja 0.3).** Specyfikacja opisuje język docelowy.
 > Fragmenty oznaczone **„planowane”** jeszcze nie działają: składnia jest zwykle przyjmowana, ale wykonanie
 > zgłasza `NotImplementedError` albo działa w uproszczeniu (np. `parallel for` w interpreterze liczy sekwencyjnie). Wyjątkiem jest `@cuda`:
 > bez karty NVIDIA kernel zgłasza `CudaError`, nigdy nie liczy zastępczo na CPU.
@@ -1149,11 +1149,11 @@ dokładnie te same wersje. Zależności z gita wymagają programu `git`. Central
 
 ## 12. Tryby wykonania: interpreter, JIT, AOT
 
-> **Stan:** program wykonuje interpreter drzewa składni. Funkcje `@jit` / `@aot` / `@parallel` z typowanego
+> **Stan:** program wykonuje interpreter (maszyna rejestrowa, a dla części konstrukcji drzewo składni). Funkcje `@jit` / `@aot` / `@parallel` z typowanego
 > podzbioru (bool, int, float, `Matrix`, `List<f64>`, `List<int>`) są tłumaczone na C++ i kompilowane
 > kompilatorem systemowym (MSVC `cl` / `c++`) do biblioteki w `.axcache/`; reszta działa w interpreterze
 > (`jit_status(f)` podaje powód). `axiom build plik.ax` tworzy samodzielny plik wykonywalny (interpreter +
-> skompilowane moduły), `axiom build --lib` — moduł `.axc`. Planowane: bytecode + VM i JIT na LLVM.
+> skompilowane moduły), `axiom build --lib` — moduł `.axc`. Planowane: JIT na LLVM.
 
 Docelowo:
 

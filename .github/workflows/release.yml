@@ -1,0 +1,75 @@
+# Wydanie: tag v* buduje i testuje interpreter na trzech systemach, a potem dołącza gotowe archiwa do wydania (szkic).
+# Ręczne uruchomienie (workflow_dispatch) tworzy same archiwa, bez wydania.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Budowanie (Windows, MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: build.bat
+
+      - name: Budowanie (Linux / macOS, CMake)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+
+      - name: Zgodność numeru wersji z tagiem
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }
+          $v = "$(& $exe --version)"
+          if (-not $v.StartsWith("Axiom $($env:GITHUB_REF_NAME.TrimStart('v')) ")) { throw "tag $env:GITHUB_REF_NAME, program: $v" }
+
+      - name: Testy
+        shell: pwsh
+        run: ./tests/run_tests.ps1
+
+      - name: Archiwum
+        shell: pwsh
+        run: |
+          $dir = "axiom-${{ matrix.name }}"
+          New-Item -ItemType Directory "$dir/bin" | Out-Null
+          Copy-Item $(if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }) "$dir/bin"
+          Copy-Item -Recurse lib, examples, docs, LICENSE, README.md, README.pl.md, CHANGELOG.md $dir
+          if ($IsWindows) { Compress-Archive $dir "$dir.zip" } else { tar czf "$dir.tar.gz" $dir }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axiom-${{ matrix.name }}
+          path: |
+            axiom-*.zip
+            axiom-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Szkic wydania
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" axiom-* --repo "$GITHUB_REPOSITORY" --draft --title "Axiom ${GITHUB_REF_NAME#v}" --generate-notes

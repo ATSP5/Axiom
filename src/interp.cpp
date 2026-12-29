@@ -1,5 +1,5 @@
 // Axiom — interpreter: wykonywanie instrukcji, wyrażenia, wywołania, klasy, moduły.
-#include "fast.h"
+#include "vm.h"
 #include "check.h"
 #include "parser.h"
 #include "tools.h"
@@ -535,6 +535,7 @@ AX_NOINLINE Sig Interp::execAugAssign(Node* s, const EnvRef& env) {
         // tekst, do którego nie ma innych odwołań: dopisanie w miejscu zamiast kopii całości
         if (s->op == OP_ADD && !v->isConst && isKind(v->v, Kind::Str) && v->v.o->rc == 1 && isKind(*r, Kind::Str)) {
             as<StrObj>(v->v)->s += as<StrObj>(*r)->s;
+            as<StrObj>(v->v)->hash = 0;
             return Sig::None;
         }
         if (!v->isConst && arithFast(s->op, v->v, *r, nv) && (!v->type || coerceFast(nv, v->type))) { v->v = std::move(nv); return Sig::None; }
@@ -1580,6 +1581,13 @@ Value Interp::callFunctionE(FunctionObj* f, Args& a, const Value* self) {
         }
         raise("NotImplementedError", "metoda abstrakcyjna '" + d->name + "' nie ma implementacji");
     }
+    if (d->vmState != 2 && a.kw.empty() && a.pos.size() + (self ? 1 : 0) == d->params.size() && d->params.size() <= 8 && plainFunction(f)) {
+        Value argv[8];
+        size_t i = 0;
+        if (self) argv[i++] = *self;
+        for (auto& v : a.pos) argv[i++] = v;
+        if (VmCode* c = vmReady(*this, f, argv)) { const Ptr<FunctionObj> keep(f); return vmCall(*this, f, c, argv); }
+    }
     EnvRef env = newEnv(f->closure, true);
     env->fn = d;
     env->ownerClass = f->owner;
@@ -1629,6 +1637,11 @@ Value Interp::callFunctionE(FunctionObj* f, Args& a, const Value* self) {
                 const Param& p = d->params[i];
                 const Value* kv = p.posOnly ? nullptr : a.getKw(p.name);
                 env->add(p.name, kv ? *kv : eval(p.deflt, env));
+            }
+            if (d->vmState != 2 && n && n <= 8) {
+                Value argv[8];
+                for (size_t k = 0; k < n; k++) argv[k] = env->vars[k].v;
+                if (VmCode* c = vmReady(*this, f, argv)) return vmCall(*this, f, c, argv);
             }
             return finishSimpleE(f, env, 0);
         }
@@ -1895,6 +1908,28 @@ Value Interp::finishSimpleE(FunctionObj* f, const EnvRef& ne, size_t off) {   //
 
 Value Interp::callSimpleE(FunctionObj* f, Node* callNode, const EnvRef& env, const Value* self, int accessName) {
     FuncDecl* d = f->decl;
+    if (d->vmState != 2 && d->params.size() <= 8) {       // maszyna rejestrowa (vm.cpp): argumenty bez zasięgu
+        Value argv[8];
+        if (self) argv[0] = *self;
+        if (d->vmState == 1 || vmReady(*this, f, argv)) {
+            size_t i = self ? 1 : 0;
+            for (Node* arg : callNode->list) {
+                if (const Value* v = peek(*this, arg->a, env)) argv[i++] = *v;
+                else { argv[i] = evalE(arg->a, env); if (argv[i++].isErr()) return Value::err(); }
+            }
+            curLine = callNode->line;
+            if (VmCode* c = vmReady(*this, f, argv)) {
+                if (self) checkNeeds(d);
+                if (accessName >= 0) checkAccess(as<InstanceObj>(*self)->cls, accessName, currentClass());
+                return vmCall(*this, f, c, argv);
+            }
+            ArgsLease a;                                  // kod nie pasuje do tego obiektu albo domknięcia
+            for (size_t k = self ? 1 : 0; k < i; k++) a.a->pos.push_back(std::move(argv[k]));
+            if (self) checkNeeds(d);
+            if (accessName >= 0) checkAccess(as<InstanceObj>(*self)->cls, accessName, currentClass());
+            return callFunctionE(f, *a.a, self);
+        }
+    }
     EnvRef ne = newEnv(f->closure, true);
     ne->fn = d;
     ne->ownerClass = f->owner;
@@ -2010,44 +2045,45 @@ Value Interp::evalCall(Node* e, const EnvRef& env) {
     return evalCallSlow(e, env);
 }
 
+AX_NOINLINE Value Interp::superCallE(Node* callee, Args& a) {
+    Frame* fr = nullptr;
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) if (it->fn && it->fn->owner) { fr = &*it; break; }
+    if (!fr) raise("RuntimeError", "super() poza metodą klasy");
+    ClassObj* owner = fr->fn->owner;
+    Value self = fr->self;
+    ClassObj* start = isKind(self, Kind::Instance) ? as<InstanceObj>(self)->cls : owner;
+    auto& mro = start->mro;
+    auto pos = std::find(mro.begin(), mro.end(), owner);
+    if (pos == mro.end()) raise("RuntimeError", "super(): niespójna hierarchia");
+    static const int conName = N("con"), initName = N("__init__");
+    int target = callee->name == conName ? initName : callee->name;   // super().con(...)
+    for (++pos; pos != mro.end(); ++pos) {
+        if ((*pos)->flavor == ClassFlavor::Builtin && (*pos)->ctor && backing(self)) {   // super() typu wbudowanego
+            if (target == initName) { *backing(self) = hard((*pos)->ctor(*this, Value(), a)); return Value(); }
+            Value b = *backing(self);
+            return callMethodE(b, target, a);
+        }
+        auto it = (*pos)->attrs.find(target);
+        if (it == (*pos)->attrs.end()) continue;
+        if (isKind(it->second, Kind::Function))
+            return callFunctionE(as<FunctionObj>(it->second), a, as<FunctionObj>(it->second)->decl->isMethod ? &self : nullptr);
+        if (isKind(it->second, Kind::Builtin)) return as<BuiltinObj>(it->second)->fn(*this, self, a);
+        return callE(it->second, a);
+    }
+    if (target == initName) return Value();
+    raise("AttributeError", "super(): brak atrybutu '" + nameOf(callee->name) + "'");
+}
+
 AX_NOINLINE Value Interp::evalCallSlow(Node* e, const EnvRef& env) {
     Node* callee = e->a;
     static int superName = N("super");
     // super().metoda(...)
     if (callee->k == NK::Attr && callee->a->k == NK::Call && callee->a->a->k == NK::Name &&
         callee->a->a->name == superName && callee->a->list.empty()) {
-        Frame* fr = nullptr;
-        for (auto it = frames.rbegin(); it != frames.rend(); ++it) if (it->fn && it->fn->owner) { fr = &*it; break; }
-        if (!fr) raise("RuntimeError", "super() poza metodą klasy");
-        ClassObj* owner = fr->fn->owner;
-        Value self = fr->self;
-        ClassObj* start = isKind(self, Kind::Instance) ? as<InstanceObj>(self)->cls : owner;
-        auto& mro = start->mro;
-        auto pos = std::find(mro.begin(), mro.end(), owner);
-        if (pos == mro.end()) raise("RuntimeError", "super(): niespójna hierarchia");
-        static const int conName = N("con"), initName = N("__init__");
-        int target = callee->name == conName ? initName : callee->name;   // super().con(...)
-        for (++pos; pos != mro.end(); ++pos) {
-            if ((*pos)->flavor == ClassFlavor::Builtin && (*pos)->ctor && backing(self)) {   // super() typu wbudowanego
-                Args a;
-                if (!buildArgsE(e, env, a)) return Value::err();
-                curLine = e->line;
-                if (target == initName) { *backing(self) = hard((*pos)->ctor(*this, Value(), a)); return Value(); }
-                Value b = *backing(self);
-                return callMethodE(b, target, a);
-            }
-            auto it = (*pos)->attrs.find(target);
-            if (it == (*pos)->attrs.end()) continue;
-            Args a;
-            if (!buildArgsE(e, env, a)) return Value::err();
-            curLine = e->line;
-            if (isKind(it->second, Kind::Function))
-                return callFunctionE(as<FunctionObj>(it->second), a, as<FunctionObj>(it->second)->decl->isMethod ? &self : nullptr);
-            if (isKind(it->second, Kind::Builtin)) return as<BuiltinObj>(it->second)->fn(*this, self, a);
-            return callE(it->second, a);
-        }
-        if (target == initName) return Value();
-        raise("AttributeError", "super(): brak atrybutu '" + nameOf(callee->name) + "'");
+        Args a;
+        if (!buildArgsE(e, env, a)) return Value::err();
+        curLine = e->line;
+        return superCallE(callee, a);
     }
     if (callee->k == NK::Attr) {
         Value obj = evalE(callee->a, env);
@@ -2235,8 +2271,12 @@ Value Interp::propertyGetE(const Value& prop, const Value& self) {
 }
 Value Interp::callAccessorE(FunctionObj* f, const Value& self, const Value* arg) {
     checkNeeds(f->decl);
-    const TypeBindings& tb = classBindings(as<InstanceObj>(self)->cls);
     auto& params = f->decl->params;
+    if (params.size() == (arg ? 2u : 1u) && plainFunction(f)) {
+        Value argv[2] = {self, arg ? *arg : Value()};
+        if (VmCode* c = vmReady(*this, f, argv)) { const Ptr<FunctionObj> keep(f); return vmCall(*this, f, c, argv); }
+    }
+    const TypeBindings& tb = classBindings(as<InstanceObj>(self)->cls);
     if (params.size() == (arg ? 2u : 1u) && plainFunction(f) && bindingsOk(tb, f->decl)) {
         EnvRef env = newEnv(f->closure, true);
         env->fn = f->decl;
@@ -2396,7 +2436,7 @@ Value Interp::getItemE(const Value& obj, const Value& key) {
                 auto& s = as<StrObj>(obj)->s;
                 bool ascii = true;
                 for (unsigned char c : s) if (c >= 0x80) { ascii = false; break; }
-                if (ascii) return mkStr(std::string(1, s[normIndex(*this, key, (int64_t)s.size(), "tekstu")]));
+                if (ascii) return charStr((unsigned char)s[normIndex(*this, key, (int64_t)s.size(), "tekstu")]);
                 auto cps = utf8Decode(s);
                 int64_t i = normIndex(*this, key, (int64_t)cps.size(), "tekstu");
                 return mkStr(utf8Encode(cps, i, i + 1));
@@ -2693,7 +2733,7 @@ Value Interp::binopE(int op, const Value& a, const Value& b, bool inplace) {
                 la->items.insert(la->items.end(), y.begin(), y.end());
                 return a;
             }
-            std::vector<Value> r = as<ListObj>(a)->items; auto& y = as<ListObj>(b)->items; r.insert(r.end(), y.begin(), y.end()); return mkList(r);
+            std::vector<Value> r; auto &x = as<ListObj>(a)->items, &y = as<ListObj>(b)->items; r.reserve(x.size() + y.size()); r.insert(r.end(), x.begin(), x.end()); r.insert(r.end(), y.begin(), y.end()); return mkList(std::move(r));
         }
         if (ka == Kind::List && op == OP_ADD && inplace) {
             auto items = toVector(b);
@@ -2703,16 +2743,18 @@ Value Interp::binopE(int op, const Value& a, const Value& b, bool inplace) {
         }
         if (ka == Kind::List && op == OP_MUL && b.isInt()) {
             std::vector<Value> r; auto& x = as<ListObj>(a)->items;
+            if (b.i > 0 && x.size() < 1000000 && b.i < 100000000) r.reserve(x.size() * (size_t)b.i);
             for (int64_t i = 0; i < b.i; i++) r.insert(r.end(), x.begin(), x.end());
-            return mkList(r);
+            return mkList(std::move(r));
         }
         if (ka == Kind::Tuple && op == OP_ADD && isKind(b, Kind::Tuple)) {
-            std::vector<Value> r = as<TupleObj>(a)->items; auto& y = as<TupleObj>(b)->items; r.insert(r.end(), y.begin(), y.end()); return mkTuple(r);
+            std::vector<Value> r; auto &x = as<TupleObj>(a)->items, &y = as<TupleObj>(b)->items; r.reserve(x.size() + y.size()); r.insert(r.end(), x.begin(), x.end()); r.insert(r.end(), y.begin(), y.end()); return mkTuple(std::move(r));
         }
         if (ka == Kind::Tuple && op == OP_MUL && b.isInt()) {
             std::vector<Value> r; auto& x = as<TupleObj>(a)->items;
+            if (b.i > 0 && x.size() < 1000000 && b.i < 100000000) r.reserve(x.size() * (size_t)b.i);
             for (int64_t i = 0; i < b.i; i++) r.insert(r.end(), x.begin(), x.end());
-            return mkTuple(r);
+            return mkTuple(std::move(r));
         }
         if (ka == Kind::Set && isKind(b, Kind::Set) && (op == OP_BOR || op == OP_BAND || op == OP_SUB || op == OP_BXOR)) {
             auto* x = &as<SetObj>(a)->d; auto* y = &as<SetObj>(b)->d;
@@ -2824,7 +2866,7 @@ void Interp::iterate(const Value& v, const std::function<bool(const Value&)>& f)
             return;
         }
         case Kind::Str: {
-            for (uint32_t cp : utf8Decode(as<StrObj>(v)->s)) { std::string s; utf8Append(s, cp); if (!f(mkStr(s))) return; }
+            for (uint32_t cp : utf8Decode(as<StrObj>(v)->s)) { if (cp < 128) { if (!f(charStr((unsigned char)cp))) return; continue; } std::string s; utf8Append(s, cp); if (!f(mkStr(s))) return; }
             return;
         }
         case Kind::Dict: {
@@ -3029,7 +3071,9 @@ bool Interp::checkType(const Value& v, TypeNode* t, const EnvRef& env, Value* co
         if (t->args.empty()) return true;
         auto* l = as<ListObj>(v);
         if (l->elem && l->elem->canon != "any") return argOk(l->elem, t->args[0]);   // List<T> jest niezmiennicza jak w C#
-        for (auto& x : l->items) if (!checkType(x, t->args[0], env, nullptr)) return false;
+        TypeNode* et = t->args[0];
+        const bool ints = et->name == "int" && !et->optional && et->args.empty() && et->alts.empty();
+        for (auto& x : l->items) if (!(ints && x.isInt()) && !checkType(x, et, env, nullptr)) return false;
         // xs: List<int> = [1, 2] — lista dynamiczna staje się listą typowaną
         if (conv && n == "List" && canonType(t->args[0], env) != "any")
             l->elem = makeTag(Value::obj(makeObj<TypeAliasObj>("", t->args[0], env)));

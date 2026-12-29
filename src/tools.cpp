@@ -156,7 +156,8 @@ struct AxScan {
 
 // ======================================================================= axfmt
 // Wcięcia 4 spacje według zagnieżdżenia { }, +1 poziom dla kontynuacji instrukcji (otwarte nawiasy,
-// linia bez ';' / '{' / '}' / ',' na końcu). Usuwa spacje na końcu linii, ogranicza puste linie,
+// linia bez ';' / '{' / '}' / ',' na końcu); wyrównanie kontynuacji do kolumny za otwartym nawiasem
+// albo do początku prawej strony (wiersze macierzy, klauzule zapytań) zostaje. Usuwa spacje na końcu linii, ogranicza puste linie,
 // normalizuje końce linii do LF. Teksty wieloliniowe i komentarze blokowe zostają nietknięte.
 std::string formatSource(const std::string& src) {
     auto lines = splitLines(src);
@@ -165,6 +166,15 @@ std::string formatSource(const std::string& src) {
     int blank = 0;
     bool prevContinues = false;
     bool started = false;
+    int stmtShift = 0, stmtBrace = 0;      // przesunięcie pierwszej linii instrukcji i poziom { } na jej początku
+    std::set<int> columns;                 // kolumny, do których można wyrównać kontynuację instrukcji
+    auto addColumns = [&](const std::string& t, int indent) {
+        for (size_t i = 0; i < t.size(); i++) {
+            const bool open = t[i] == '(' || t[i] == '[';
+            const bool rhs = i > 0 && t[i] == ' ' && (t[i - 1] == '=' || (t[i - 1] == '>' && i > 1 && t[i - 2] == '=') || t.compare(0, i + 1, "return ") == 0);
+            if (open || rhs) columns.insert(indent + (int)i + 1);
+        }
+    };
     for (auto& raw : lines) {
         if (sc.inTriple || sc.inBlock) {   // wnętrze tekstu potrójnego / komentarza: bez zmian
             out += raw + "\n";
@@ -187,9 +197,16 @@ std::string formatSource(const std::string& src) {
         bool closer = t[0] == ')' || t[0] == ']';
         bool noCont = t[0] == '{' || t[0] == '}' || startsWord(t, "case") || startsWord(t, "elif") ||
                       startsWord(t, "else") || startsWord(t, "except") || startsWord(t, "finally");
-        if (sc.paren > 0) { if (!closer) lvl++; }
-        else if (prevContinues && !noCont) lvl++;
-        out += std::string(4 * std::max(0, lvl), ' ') + t + "\n";
+        const bool inside = sc.paren > 0 || prevContinues;
+        const bool cont = sc.paren > 0 ? !closer : prevContinues && !noCont;
+        if (cont) lvl++;
+        int indent = 4 * std::max(0, lvl);
+        const size_t lead = raw.find_first_not_of(' ');      // tabulatory: samo wcięcie wynikające z poziomu
+        const bool spaces = lead != std::string::npos && raw[lead] != '\t';
+        if (!inside) { stmtShift = spaces ? indent - (int)lead : 0; stmtBrace = sc.brace; columns.clear(); }
+        else if (cont && spaces && sc.brace == stmtBrace && t[0] != '#' && columns.count((int)lead + stmtShift)) indent = std::max(indent, (int)lead + stmtShift);
+        addColumns(t, indent);
+        out += std::string((size_t)indent, ' ') + t + "\n";
         int parenBefore = sc.paren;
         sc.line(t);
         (void)parenBefore;

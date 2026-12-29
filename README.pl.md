@@ -6,8 +6,8 @@ Język skryptowy o ergonomii Pythona i składni w stylu C#, z generykami, LINQ, 
 i FFI do C. **Bloki wyznaczają nawiasy klamrowe `{ }`**, a **instrukcje kończy średnik `;`**. Wcięcia
 i nowe linie nie mają znaczenia. Typowane funkcje numeryczne z `@jit` są kompilowane do kodu natywnego.
 
-> **Stan: wczesna wersja (0.2).** Programy wykonuje interpreter drzewa składni o szybkości zbliżonej do CPythona
-> (średnio ok. 1,2 jego czasu w `bench/`).
+> **Stan: wczesna wersja (0.3).** Programy wykonuje interpreter średnio szybszy od CPythona
+> (ok. 0,6 jego czasu w `bench/`; wyniki: [README.md](README.md#performance)).
 > Natywnie działają tylko funkcje `@jit` / `@aot` / `@parallel` z typowanego podzbioru (wymagają kompilatora
 > C++ w systemie). Kernele `@cuda` działają na kartach NVIDIA. JIT całych
 > programów przez LLVM jest planowany.
@@ -148,7 +148,9 @@ Komentarze i nazwy w przykładach są po angielsku.
 | `examples/cuda_reduction.ax` | GPU: suma w blokach (pamięć wspólna, bariera), histogram z atomikami, wyjątek z karty |
 | `examples/cuda_streams.ax` | GPU: tensory w kernelach, własne strumienie, wiele kart |
 | `examples/tensors.ax` | tensory na CPU i GPU: wycinki, redukcje, regresja liniowa |
+| `examples/log_report.ax` | praktyczny skrypt: pliki, wyrażenia regularne, zapytanie, JSON |
 | `examples/native.ax` | `@jit`, `parallel for`, `@parallel` |
+| `examples/performance.ax` | ta sama funkcja w interpreterze i jako kod natywny |
 | `examples/concurrency.ax` | `spawn`, `async`/`await`, kanały, limit czasu |
 | `examples/generators.ax` | generatory, własne wyjątki, właściwości |
 | `examples/ownership.ax` | `mut`, `move`, `needs` |
@@ -158,7 +160,7 @@ Komentarze i nazwy w przykładach są po angielsku.
 
 Działa interpreter z narzędziami (testy, formatter, linter, profiler, dokumentacja, konwerter z Pythona
 i MATLAB-a, menedżer pakietów, serwer języka, debugger), a także kompilacja funkcji `@jit` przez C++,
-zadania z kanałami i FFI do C. Planowane są bytecode z maszyną wirtualną, JIT całych programów (LLVM)
+zadania z kanałami i FFI do C. Planowane są JIT całych programów (LLVM)
 i most do Pythona. Szczegóły: [docs/implementacja.md](docs/implementacja.md).
 
 ## Licencja

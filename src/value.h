@@ -224,6 +224,7 @@ using TagRef = std::shared_ptr<TypeTag>;
 
 struct StrObj : Object {
     std::string s;
+    size_t hash = 0;       // zapamiętany skrót (0 = nie liczony); zmiana s w miejscu musi go wyzerować
     explicit StrObj(std::string v) : Object(Kind::Str), s(std::move(v)) {}
 };
 
@@ -401,6 +402,7 @@ struct ClassObj : Object {
     bool bindingsBuilt = false;
     bool complete = false;                    // sprawdzono, że ma wszystkie metody abstrakcyjne
     EnvRef typeEnv;                           // defEnv + powiązania typów (cache)
+    std::shared_ptr<void> ctorPlan;           // vm.cpp: tworzenie obiektów bez ogólnej ścieżki
     ClassObj* builtinBase = nullptr;          // class X(list): typ wbudowany, którego wartość obiekt opakowuje
     // modyfikatory składowych (zadeklarowanych w tej klasie)
     std::unordered_map<int, uint8_t> memberAccess;   // 1 protected, 2 private
@@ -514,6 +516,7 @@ inline bool isKind(const Value& v, Kind k) { return v.t == Value::T::Obj && v.o-
 template <class T> T* as(const Value& v) { return static_cast<T*>(v.o.get()); }
 
 Value mkStr(std::string s);
+const Value& charStr(unsigned char c);   // jednoznakowy tekst ASCII (gotowy, wspólny)
 Value mkList(std::vector<Value> items = {});
 Value mkTuple(std::vector<Value> items = {});
 Value mkDict();

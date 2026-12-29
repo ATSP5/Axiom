@@ -8,6 +8,15 @@
 namespace ax {
 
 // ======================================================================= pamięć
+const Value& charStr(unsigned char c) {
+    static const std::vector<Value>* table = [] {
+        auto* t = new std::vector<Value>();
+        for (int i = 0; i < 128; i++) t->push_back(mkStr(std::string(1, (char)i)));
+        return t;
+    }();
+    return (*table)[c];
+}
+
 void* Pool::refill(size_t cls) {
     const size_t sz = cls * 16, n = 16384 / sz;
     char* block = static_cast<char*>(::operator new(sz * n));   // żyje do końca programu
@@ -491,7 +500,11 @@ size_t Interp::hashValue(const Value& v) {
         default: break;
     }
     switch (v.o->kind) {
-        case Kind::Str: return std::hash<std::string>()(as<StrObj>(v)->s);
+        case Kind::Str: {
+            auto* s = as<StrObj>(v);
+            if (!s->hash) s->hash = std::hash<std::string>()(s->s) | 1;
+            return s->hash;
+        }
         case Kind::BigInt: return bigHash(v);
         case Kind::Bytes: return std::hash<std::string>()(as<BytesObj>(v)->data) ^ 0x5bd1e995;
         case Kind::Complex: {

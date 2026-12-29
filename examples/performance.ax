@@ -1,0 +1,52 @@
+## The same function run by the interpreter and as native code.
+## `jit(f)` is the function form of @jit; the first call also compiles, so it is made before measuring.
+import time;
+
+# heat spreading over a plate: every cell moves towards the average of its neighbours
+fun heat(mut u: tensor<f64, ?, ?>, mut v: tensor<f64, ?, ?>, steps: int) {
+    rows = u.shape[0]; cols = u.shape[1];
+    for _ in range(steps) {
+        for i in 1 to rows - 2 {
+            for j in 1 to cols - 2 {
+                v[i, j] = 0.25 * (u[i - 1, j] + u[i + 1, j] + u[i, j - 1] + u[i, j + 1]);
+            }
+        }
+        for i in 1 to rows - 2 { for j in 1 to cols - 2 { u[i, j] = v[i, j]; } }
+    }
+}
+
+fun(int) longest_collatz(n: int) {
+    best = 0;
+    for i in 1 to n {
+        x = i; steps = 0;
+        while x != 1 { if x % 2 == 0 { x = x // 2; } else { x = 3 * x + 1; } steps += 1; }
+        best = max(best, steps);
+    }
+    return best;
+}
+
+fun plate() { p = tensor.zeros<f64>(60, 60); p[0, :] = 100.0; return p; }
+
+fun run_heat(f) { u = plate(); f(u, plate(), 5); return round(float(u.sum()), 6); }
+
+fun measure(name: str, f) {
+    f();                                          # warm-up (and compilation)
+    start = time.perf_counter();
+    result = f();
+    ms = (time.perf_counter() - start) * 1000;
+    print(f"{name:<24} {ms:>9.3f} ms   result = {result}");
+    return result;
+}
+
+native_heat = jit(heat);
+native_collatz = jit(longest_collatz);
+
+a = measure("heat, interpreter", () => run_heat(heat));
+b = measure("heat, @jit", () => run_heat(native_heat));
+c = measure("collatz, interpreter", () => longest_collatz(3000));
+d = measure("collatz, @jit", () => native_collatz(3000));
+assert(a == b and c == d);
+print("mode:", jit_status(native_heat).split(":")[0]);
+
+# index checks stay on in native code; they are made once, before an inner loop
+try { native_heat(plate(), tensor.zeros<f64>(10, 10), 1); } except IndexError as e { print("IndexError:", e); }

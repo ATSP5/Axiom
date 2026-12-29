@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 
 #ifdef _WIN32
@@ -72,6 +73,11 @@ static inline double ax_div(double a, double b) { if (b == 0) ax_throw(1, "dziel
 static inline int64_t ax_floordiv(int64_t a, int64_t b) { if (b == 0) ax_throw(1, "dzielenie całkowite przez zero"); int64_t q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) q--; return q; }
 static inline double ax_ffloordiv(double a, double b) { if (b == 0) ax_throw(1, "dzielenie całkowite przez zero"); return std::floor(a / b); }
 static inline int64_t ax_mod(int64_t a, int64_t b) { if (b == 0) ax_throw(1, "modulo przez zero"); int64_t m = a % b; if (m != 0 && ((m < 0) != (b < 0))) m += b; return m; }
+// dzielnik dodatni znany w czasie kompilacji (potęgi dwójki: przesunięcie i maska, bez wywołania)
+static inline int64_t ax_floordiv_p(int64_t a, int64_t b) { int64_t q = a / b; return q + ((a - q * b) >> 63); }
+static inline int64_t ax_mod_p(int64_t a, int64_t b) { int64_t m = a % b; return m + ((m >> 63) & b); }
+// cały przedział indeksów first..last mieści się w wymiarze d
+static inline bool ax_in(int64_t first, int64_t last, int64_t d) { return (uint64_t)first < (uint64_t)d && (uint64_t)last < (uint64_t)d; }
 static inline double ax_fmod(double a, double b) { if (b == 0) ax_throw(1, "modulo przez zero"); double m = std::fmod(a, b); if (m != 0 && ((m < 0) != (b < 0))) m += b; return m; }
 static inline int64_t ax_ipow(int64_t b, int64_t e) { if (e < 0) ax_throw(3, "ujemny wykładnik całkowity w kodzie @jit (użyj wykładnika float)"); int64_t r = 1; while (e > 0) { if (e & 1) r *= b; e >>= 1; if (e) b *= b; } return r; }
 static inline int64_t ax_shl(int64_t a, int64_t b) { if (b < 0) ax_throw(3, "ujemne przesunięcie"); return b >= 64 ? 0 : (int64_t)((uint64_t)a << b); }
@@ -462,6 +468,12 @@ struct Gen {
     }
 
     // ---- wyrażenia
+    static int pow2(int64_t v) {       // wykładnik potęgi dwójki albo -1
+        if (v <= 0 || (v & (v - 1))) return -1;
+        int k = 0;
+        while ((int64_t(1) << k) < v) k++;
+        return k;
+    }
     Ex arith(int op, Ex a, Ex b, Node* at) {
         if (a.t == JT::None || b.t == JT::None) return Ex{"0", JT::None};
         if (!isNum(a.t) || !isNum(b.t)) nope(at, std::string("operator '") + opName(op) + "' na macierzach / listach (w @jit tylko na liczbach)");
@@ -481,9 +493,11 @@ struct Gen {
             case OP_DIV: case OP_EDIV: return Fl("ax_div(" + D(a) + ", " + D(b) + ")");
             case OP_FLOORDIV:
                 if (fl) return Fl("ax_ffloordiv(" + D(a) + ", " + D(b) + ")");
+                if (b.intLit && b.lit > 0) return Ex{pow2(b.lit) >= 0 ? "(" + I(a) + " >> " + std::to_string(pow2(b.lit)) + ")" : "ax_floordiv_p(" + I(a) + ", " + b.c + ")", JT::I64};
                 return Ex{"ax_floordiv(" + I(a) + ", " + I(b) + ")", JT::I64};
             case OP_MOD:
                 if (fl) return Fl("ax_fmod(" + D(a) + ", " + D(b) + ")");
+                if (b.intLit && b.lit > 0) return Ex{pow2(b.lit) >= 0 ? "(" + I(a) + " & " + ilit(b.lit - 1) + ")" : "ax_mod_p(" + I(a) + ", " + b.c + ")", JT::I64};
                 return Ex{"ax_mod(" + I(a) + ", " + I(b) + ")", JT::I64};
             case OP_POW: case OP_EPOW:
                 if (!fl) {
@@ -723,7 +737,10 @@ struct Gen {
         Ex base = expr(e->a);
         for (Node* k : e->list) if (k->k == NK::Slice) nope(e, "wycinki w @jit");
         if (base.t == JT::None) { for (Node* k : e->list) expr(k); return Ex{"0", JT::None}; }
+        auto hf = hoisted.find(e);                  // indeks sprawdzony przed pętlą
+        const std::string* hot = hf == hoisted.end() ? nullptr : &hf->second;
         if (base.t == JT::Mat) {
+            if (hot) return Ex{*hot, JT::F64};
             if (e->list.size() == 2) {
                 Ex i = conv(expr(e->list[0]), JT::I64, e), j = conv(expr(e->list[1]), JT::I64, e);
                 return Ex{"ax_at2(" + base.c + ", " + i.c + ", " + j.c + ")", JT::F64};
@@ -733,6 +750,7 @@ struct Gen {
         }
         if (base.t == JT::ArrF || base.t == JT::ArrI) {
             if (e->list.size() != 1) nope(e, "lista ma jeden indeks");
+            if (hot) return Ex{*hot, base.t == JT::ArrF ? JT::F64 : JT::I64};
             Ex i = conv(expr(e->list[0]), JT::I64, e);
             return Ex{"ax_el(" + base.c + ", " + i.c + ")", base.t == JT::ArrF ? JT::F64 : JT::I64};
         }
@@ -752,6 +770,7 @@ struct Gen {
             std::string c = "ax_at(" + base.c;
             for (Node* k : e->list) c += ", " + conv(expr(k), JT::I64, e).c;
             c += ")";
+            if (hot) c = *hot;
             elemRg = Rng();
             if (te == 2) { elemRg.on = true; elemRg.lo = INT32_MIN; elemRg.hi = INT32_MAX; elemRg.name = "i32"; }
             if (te == 4) { elemRg.on = true; elemRg.lo = 0; elemRg.hi = 255; elemRg.name = "u8"; }
@@ -952,17 +971,113 @@ struct Gen {
         return "(" + r.lo + " + " + k + " * " + r.st + ")";
     }
 
-    void forStmt(Node* s) {
-        if (s->name >= 0) nope(s, "etykiety pętli w @jit");
-        if (s->d) nope(s, "for ... else w @jit");
-        if (s->a->k != NK::Name) nope(s, "rozpakowanie w nagłówku for");
-        line("{");
-        ind++;
-        scopes.emplace_back();
-        LoopRange r = rangeOf(s->b, s);
-        std::string k = fresh("k");
-        if (!s->flag) {
-            line("for (int64_t " + k + " = 0; " + k + " < " + r.n + "; " + k + "++) {");
+    // ---- kontrola indeksów przed pętlą
+    // Najbardziej wewnętrzna pętla po liczbach całkowitych powstaje w dwóch wersjach. Gdy pierwsza i ostatnia wartość
+    // każdego indeksu postaci i, i + c, c mieści się w wymiarze, działa wersja bez kontroli, na gotowych wskaźnikach
+    // (kompilator może ją zwektoryzować). W pozostałych przypadkach — także przy indeksach ujemnych — wersja z kontrolą.
+    std::map<Node*, std::string> hoisted;
+    struct BodyScan { std::set<int> assigned; std::vector<Node*> index; bool nested = false; };
+    static void targets(Node* t, BodyScan& b) {
+        if (!t) return;
+        if (t->k == NK::Name) b.assigned.insert(t->name);
+        for (Node* x : t->list) if (t->k != NK::Index) targets(x, b);
+    }
+    static void scan(Node* n, BodyScan& b) {
+        if (!n) return;
+        if (n->k == NK::For) b.nested = true;
+        if (n->k == NK::Assign) for (Node* t : n->list) targets(t, b);
+        if (n->k == NK::AugAssign) targets(n->a, b);
+        if (n->k == NK::Decl || n->k == NK::Walrus) b.assigned.insert(n->name);
+        if (n->k == NK::Index) b.index.push_back(n);
+        for (Node* x : {n->a, n->b, n->c, n->d}) scan(x, b);
+        for (Node* x : n->list) scan(x, b);
+        for (Node* x : n->list2) scan(x, b);
+    }
+    // wyrażenie stałe w czasie pętli: liczby i niezmieniane zmienne lokalne
+    bool invariant(Node* n, const BodyScan& b, int var, std::string& out) {
+        if (n->k == NK::Int && n->s.empty()) { out = ilit(n->ival); return true; }
+        if (n->k == NK::Name) {
+            LVar* v = n->name == var || b.assigned.count(n->name) ? nullptr : lookup(n->name);
+            if (!v || v->t != JT::I64) return false;
+            out = v->c;
+            return true;
+        }
+        if (n->k == NK::Unary && n->op == OP_NEG) { std::string x; if (!invariant(n->a, b, var, x)) return false; out = "(-" + x + ")"; return true; }
+        if (n->k == NK::Binary && (n->op == OP_ADD || n->op == OP_SUB || n->op == OP_MUL)) {
+            std::string x, y;
+            if (!invariant(n->a, b, var, x) || !invariant(n->b, b, var, y)) return false;
+            out = "(" + x + (n->op == OP_ADD ? " + " : n->op == OP_SUB ? " - " : " * ") + y + ")";
+            return true;
+        }
+        return false;
+    }
+    struct Affine { bool var = false; std::string off; };        // [zmienna pętli +] off
+    bool affine(Node* n, const BodyScan& b, int var, Affine& out) {
+        auto isVar = [&](Node* x) { return x->k == NK::Name && x->name == var; };
+        if (isVar(n)) { out.var = true; return true; }
+        if (n->k == NK::Binary && (n->op == OP_ADD || n->op == OP_SUB)) {
+            std::string c;
+            if (isVar(n->a) && invariant(n->b, b, var, c)) { out.var = true; out.off = (n->op == OP_ADD ? " + " : " - ") + c; return true; }
+            if (n->op == OP_ADD && isVar(n->b) && invariant(n->a, b, var, c)) { out.var = true; out.off = " + " + c; return true; }
+        }
+        return invariant(n, b, var, out.off);
+    }
+    struct Hoist { std::string guard; std::vector<std::string> pre; std::map<Node*, std::string> access; };
+    // loopVar: nazwa zmiennej pętli w C++; first / last: jej skrajne wartości
+    bool planHoist(Node* s, const std::string& loopVar, const std::string& first, const std::string& last, Hoist& h) {
+        BodyScan b;
+        scan(s->c, b);
+        const int var = s->a->name;
+        if (b.nested || b.index.empty() || b.assigned.count(var)) return false;
+        std::set<std::string> guards;
+        std::map<std::string, std::string> named;                 // wyrażenie sprzed pętli -> stała w C++
+        auto name = [&](const char* prefix, const char* type, const std::string& e) {
+            auto& n = named[e];
+            if (n.empty()) { n = fresh(prefix); h.pre.push_back(std::string("const ") + type + " " + n + " = " + e + ";"); }
+            return n;
+        };
+        for (Node* e : b.index) {
+            if (e->a->k != NK::Name || e->a->name == var || b.assigned.count(e->a->name)) continue;
+            LVar* base = lookup(e->a->name);
+            if (!base) continue;
+            const size_t r = e->list.size();
+            std::vector<std::string> dim, stride;
+            std::string ptr = base->c + ".p";
+            std::set<std::string> need;
+            if (base->t == JT::Mat && r == 2) { ptr = base->c + ".d"; dim = {base->c + ".r", base->c + ".c"}; stride = {base->c + ".c", ""}; }
+            else if (base->t == JT::Mat && r == 1) {
+                ptr = base->c + ".d"; dim = {"(" + base->c + ".r * " + base->c + ".c)"}; stride = {""};
+                need.insert("(" + base->c + ".r == 1 || " + base->c + ".c == 1)");
+            } else if ((base->t == JT::ArrF || base->t == JT::ArrI) && r == 1) { dim = {base->c + ".n"}; stride = {""}; }
+            else if (isTen(base->t) && tenRank(base->t) == (int)r) {
+                for (size_t k = 0; k < r; k++) { dim.push_back(base->c + ".d[" + std::to_string(k) + "]"); stride.push_back(base->c + ".s[" + std::to_string(k) + "]"); }
+            } else continue;
+            bool ok = true;
+            std::vector<Affine> ix(r);
+            for (size_t k = 0; k < r && ok; k++) ok = e->list[k]->k != NK::Slice && affine(e->list[k], b, var, ix[k]);
+            if (!ok) continue;
+            std::string at;
+            for (size_t k = 0; k < r; k++) {
+                need.insert(ix[k].var ? "ax_in(" + first + ix[k].off + ", " + last + ix[k].off + ", " + dim[k] + ")" : "ax_in(" + ix[k].off + ", " + ix[k].off + ", " + dim[k] + ")");
+                if (!ix[k].var) { ptr += " + " + ix[k].off + (stride[k].empty() ? "" : " * " + stride[k]); continue; }
+                std::string i = loopVar + ix[k].off;
+                if (k + 1 == r && isTen(base->t)) need.insert(stride[k] + " == 1");
+                else if (!stride[k].empty()) i = "(" + i + ") * " + name("s", "int64_t", stride[k]);
+                at += (at.empty() ? "" : " + ") + i;
+            }
+            if (at.empty()) at = "0";
+            guards.insert(need.begin(), need.end());
+            h.access[e] = name("q", "auto", ptr) + "[" + at + "]";
+        }
+        if (h.access.empty() || guards.size() > 40) return false;
+        for (auto& g : guards) h.guard += " && " + g;
+        return true;
+    }
+    // pętla po k = from .. to-1
+    void countedLoop(Node* s, const LoopRange& r, const std::string& from, const std::string& to) {
+        auto emitLoop = [&] {
+            std::string k = fresh("k");
+            line("for (int64_t " + k + " = " + from + "; " + k + " < " + to + "; " + k + "++) {");
             ind++;
             scopes.emplace_back();
             LVar* v = declare(s, s->a->name);
@@ -974,6 +1089,41 @@ struct Gen {
             scopes.pop_back();
             ind--;
             line("}");
+        };
+        Hoist h;
+        auto slot = fn.vars.find({s, s->a->name});
+        if (!dry && !tu.gpu && !r.isArr && !r.isFloat && r.elem == JT::I64 && slot != fn.vars.end() && slot->second && slot->second->t == JT::I64) {
+            const std::string first = fresh("first"), last = fresh("last");
+            if (planHoist(s, slot->second->c, first, last, h)) {
+                line("const int64_t " + first + " = " + r.lo + " + (" + from + ") * " + r.st + ", " + last + " = " + r.lo + " + (" + to + " - 1) * " + r.st + ";");
+                line("if (" + to + " > " + from + h.guard + ") {");
+                ind++;
+                for (auto& p : h.pre) line(p);
+                hoisted = h.access;
+                emitLoop();
+                hoisted.clear();
+                ind--;
+                line("} else {");
+                ind++;
+                emitLoop();
+                ind--;
+                line("}");
+                return;
+            }
+        }
+        emitLoop();
+    }
+
+    void forStmt(Node* s) {
+        if (s->name >= 0) nope(s, "etykiety pętli w @jit");
+        if (s->d) nope(s, "for ... else w @jit");
+        if (s->a->k != NK::Name) nope(s, "rozpakowanie w nagłówku for");
+        line("{");
+        ind++;
+        scopes.emplace_back();
+        LoopRange r = rangeOf(s->b, s);
+        if (!s->flag) {
+            countedLoop(s, r, "0", r.n);
         } else {
             // parallel for: iteracje rozdzielane na wątki; zmienne redukcji mają kopie na wątek
             if (tu.gpu) nope(s, "parallel for w kernelu (równoległość wyznaczają grid i block w cuda.launch)");
@@ -1018,18 +1168,7 @@ struct Gen {
                 reductions.insert(slot.get());
                 if (rd.outer->t != JT::None) line(std::string(ctype(rd.outer->t)) + " " + slot->c + " = " + identity(rd.outer->t) + ";");
             }
-            line("for (int64_t " + k + " = " + k0 + "; " + k + " < " + k1 + "; " + k + "++) {");
-            ind++;
-            scopes.emplace_back();
-            LVar* v = declare(s, s->a->name);
-            { JT nt = unify(v->t, r.elem, s); if (nt != v->t) { v->t = nt; tu.changed = true; } }
-            if (v->t != JT::None) line(std::string(ctype(v->t)) + " " + v->c + " = " + conv(Ex{loopValue(r, k), r.elem}, v->t, s).c + ";");
-            loopDepth++;
-            block(s->c);
-            loopDepth--;
-            scopes.pop_back();
-            ind--;
-            line("}");
+            countedLoop(s, r, k0, k1);
             for (auto& rd : reds) {
                 { JT nt = unify(rd.outer->t, rd.shadow->t, s); if (nt != rd.outer->t) { rd.outer->t = nt; tu.changed = true; } }
                 if (rd.outer->t != JT::None) line(rd.store + "[(size_t)" + tid + "] = " + rd.shadow->c + ";");
@@ -1639,7 +1778,7 @@ bool compileNative(Interp& I, const std::string& src, bool fast, std::string& li
     std::string cmd = "cl /nologo /utf-8 /std:c++17 /O2 /EHsc /MT /LD " + std::string(fast ? "/fp:fast " : "") + "/Fo\"" + base + ".obj\" /Fe\"" + tmpLib + "\" \"" + cpp +
                       "\" /link /NOLOGO /INCREMENTAL:NO /NOIMPLIB /NOEXP";
 #else
-    std::string cmd = tool.cxx + " -std=c++17 -O2 -ffp-contract=off " + (fast ? "-ffast-math " : "") + "-shared -fPIC -o '" + tmpLib + "' '" + cpp + "' -lpthread";
+    std::string cmd = tool.cxx + " -std=c++17 -O3 -ffp-contract=off " + (fast ? "-ffast-math " : "") + "-shared -fPIC -o '" + tmpLib + "' '" + cpp + "' -lpthread";
 #endif
     int rc = runTool(cmd, log);
     bool ok = rc == 0 && fs::exists(fs::u8path(tmpLib), ec);
@@ -1675,6 +1814,7 @@ struct JitEntry {
     FunctionObj* f = nullptr;
     bool strict = false, check = true, fast = false, elementwise = false;
     std::map<std::string, Compiled> variants;
+    const Compiled* quick = nullptr;       // ostatni wariant przyjmujący same liczby (jitQuick)
     std::string lastStatus = "jeszcze nie wywołana";
 };
 
@@ -1804,7 +1944,13 @@ Compiled build(Interp& I, JitEntry* e, const std::vector<JT>& types, const std::
     return c;
 }
 
-bool marshal(const Value& v, JT t, AxValH& out, std::vector<std::vector<double>>& fbuf, std::vector<std::vector<int64_t>>& ibuf) {
+// Liczby listy skopiowane do ciągłej pamięci (bez zerowania przed zapisem).
+template <class T> struct ListBuf {
+    std::unique_ptr<T[]> p;
+    size_t n = 0;
+    explicit ListBuf(size_t k) : p(new T[k ? k : 1]), n(k) {}
+};
+bool marshal(const Value& v, JT t, AxValH& out, std::vector<ListBuf<double>>& fbuf, std::vector<ListBuf<int64_t>>& ibuf) {
     if (isTen(t)) {
         if (!isTensor(v) || !(out.t.p = tensorHost(v))) return false;
         int dt = 0;
@@ -1827,24 +1973,64 @@ bool marshal(const Value& v, JT t, AxValH& out, std::vector<std::vector<double>>
         }
         case JT::ArrF: {
             if (!isKind(v, Kind::List)) return false;
-            fbuf.emplace_back();
-            for (auto& x : as<ListObj>(v)->items) { if (!x.isNum()) return false; fbuf.back().push_back(x.num()); }
-            out.a.p = fbuf.back().data(); out.a.n = (int64_t)fbuf.back().size();
+            auto& items = as<ListObj>(v)->items;
+            fbuf.emplace_back(items.size());
+            double* p = fbuf.back().p.get();
+            for (size_t i = 0; i < items.size(); i++) { if (!items[i].isNum()) return false; p[i] = items[i].num(); }
+            out.a.p = p; out.a.n = (int64_t)items.size();
             return true;
         }
         case JT::ArrI: {
             if (!isKind(v, Kind::List)) return false;
-            ibuf.emplace_back();
-            for (auto& x : as<ListObj>(v)->items) { if (!x.isInt()) return false; ibuf.back().push_back(x.i); }
-            out.a.p = ibuf.back().data(); out.a.n = (int64_t)ibuf.back().size();
+            auto& items = as<ListObj>(v)->items;
+            ibuf.emplace_back(items.size());
+            int64_t* p = ibuf.back().p.get();
+            for (size_t i = 0; i < items.size(); i++) { if (!items[i].isInt()) return false; p[i] = items[i].i; }
+            out.a.p = p; out.a.n = (int64_t)items.size();
             return true;
         }
         default: return false;
     }
 }
 
+constexpr size_t kQuickArgs = 8;
+// Wywołanie z samymi liczbami dokładnie takich typów, dla jakich powstał kod: bez kontroli adnotacji i kopiowania.
+bool jitQuick(Interp& I, const Compiled& c, const Args& a, Value& out) {
+    const size_t n = a.pos.size();
+    if (n != c.pt.size() || !a.kw.empty() || g_debugHook) return false;
+    AxValH av[kQuickArgs + 1], rv;
+    for (size_t i = 0; i < n; i++) {
+        const Value& v = a.pos[i];
+        switch (c.pt[i]) {
+            case JT::F64: if (!v.isFloat()) return false; av[i].f = v.f; break;
+            case JT::I64: if (!v.isInt()) return false; av[i].i = v.i; break;
+            default: if (!v.isBool()) return false; av[i].i = v.b; break;
+        }
+    }
+    CallState st{&I, {}};
+    AxCtxH ctx;
+    ctx.err = 0; ctx.msg[0] = 0; ctx.host = &st; ctx.mat_new = hostMatNew;
+    AxValH none{};
+    if (int rc = c.fn(&ctx, &none, av, &rv)) I.raise(errorClass(rc), ctx.msg);
+    out = c.ret == JT::F64 ? Value::flt(rv.f) : c.ret == JT::I64 ? Value::integer(rv.i) : c.ret == JT::Bool ? Value::boolean(rv.i != 0) : Value();
+    return true;
+}
+bool quickFits(const JitEntry& e, const Compiled& c, bool anyMapped) {
+    if (!c.ok || anyMapped || !c.globals.empty() || c.pt.size() > kQuickArgs) return false;
+    if (c.ret != JT::F64 && c.ret != JT::I64 && c.ret != JT::Bool && c.ret != JT::Void) return false;
+    for (size_t i = 0; i < c.pt.size(); i++) {
+        if (c.pt[i] != JT::F64 && c.pt[i] != JT::I64 && c.pt[i] != JT::Bool) return false;
+        JT t = JT::None;
+        Rng rg;
+        const TypeNode* tn = e.f->decl->params[i].type;
+        if (tn && (!typeFromNode(e.f->decl->params[i].type, t, rg) || rg.on || t != c.pt[i] || (t == JT::F64 && tn->name != "f64" && tn->name != "float"))) return false;
+    }
+    return true;
+}
+
 Value jitInvoke(Interp& I, Value self, Args& a) {
     JitEntry* e = g_entries[(size_t)self.i].get();
+    if (e->quick) { Value out; if (jitQuick(I, *e->quick, a, out)) return out; }
     FuncDecl* d = e->f->decl;
     auto interpret = [&]() { return I.callFunction(e->f, a, nullptr); };
     if (!a.kw.empty() || g_debugHook || a.pos.size() != d->params.size()) return interpret();
@@ -1904,13 +2090,14 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
         }
         return shaped(out);
     }
+    if (quickFits(*e, c, anyMapped)) e->quick = &c;
     CallState st{&I, {}};
     AxCtxH ctx{};
     ctx.host = &st;
     ctx.mat_new = hostMatNew;
     std::vector<AxValH> av(args.size() + 1), gv(c.globals.size() + 1);
-    std::vector<std::vector<double>> fbuf;
-    std::vector<std::vector<int64_t>> ibuf;
+    std::vector<ListBuf<double>> fbuf;
+    std::vector<ListBuf<int64_t>> ibuf;
     fbuf.reserve(args.size() + c.globals.size());
     ibuf.reserve(args.size());
     for (size_t i = 0; i < args.size(); i++)
@@ -1941,11 +2128,11 @@ Value jitInvoke(Interp& I, Value self, Args& a) {
         if (c.pt[i] == JT::ArrF && !mapped[i]) {
             auto& items = as<ListObj>(args[i])->items;
             auto& buf = fbuf[fi++];
-            for (size_t k = 0; k < items.size() && k < buf.size(); k++) if (items[k].num() != buf[k]) items[k] = Value::flt(buf[k]);
+            for (size_t k = 0; k < items.size() && k < buf.n; k++) if (items[k].num() != buf.p[k]) items[k] = Value::flt(buf.p[k]);
         } else if (c.pt[i] == JT::ArrI) {
             auto& items = as<ListObj>(args[i])->items;
             auto& buf = ibuf[ii++];
-            for (size_t k = 0; k < items.size() && k < buf.size(); k++) if (items[k].i != buf[k]) items[k] = Value::integer(buf[k]);
+            for (size_t k = 0; k < items.size() && k < buf.n; k++) if (items[k].i != buf.p[k]) items[k] = Value::integer(buf.p[k]);
         }
     }
     if (rc) I.raise(errorClass(rc), ctx.msg);

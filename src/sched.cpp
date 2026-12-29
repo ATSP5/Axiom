@@ -24,6 +24,7 @@ struct TaskRt {
     std::vector<std::vector<std::pair<Node*, EnvRef>>*> defers;
     std::vector<Value> handling;
     std::vector<GeneratorObj*> gens;
+    VmStack vs;
     std::function<bool()> pred;   // warunek wznowienia (puste = gotowe)
     double wakeAt = 0;            // najwcześniejszy czas, w którym warunek może się spełnić (0 = brak)
 };
@@ -44,6 +45,7 @@ void resumeTask(Interp& I, const Ptr<TaskObj>& t) {
     std::swap(I.deferStack, r->defers);
     std::swap(I.handling, r->handling);
     std::swap(I.genStack, r->gens);
+    std::swap(I.vs, r->vs);
     int sl = I.curLine, slab = I.sigLabel;
     const std::string* sf = I.curFile;
     Value sr = I.retVal;
@@ -57,6 +59,7 @@ void resumeTask(Interp& I, const Ptr<TaskObj>& t) {
     std::swap(I.deferStack, r->defers);
     std::swap(I.handling, r->handling);
     std::swap(I.genStack, r->gens);
+    std::swap(I.vs, r->vs);
     I.curLine = sl; I.curFile = sf; I.retVal = sr; I.sig = ss; I.sigLabel = slab;
     if (r->co->done) {
         std::exception_ptr err = r->co->error;

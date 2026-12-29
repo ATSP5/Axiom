@@ -1,6 +1,7 @@
-# Axiom — stan implementacji (wersja 0.2)
+# Axiom — stan implementacji (wersja 0.3)
 
-Interpreter drzewa składni w C++20 (`bin/axiom.exe`) z narzędziami (testy, formatter, dokumentacja,
+Interpreter w C++20 (`bin/axiom.exe`): maszyna rejestrowa dla większości funkcji i interpreter drzewa składni
+dla pozostałych, z narzędziami (testy, formatter, dokumentacja,
 konwerter z Pythona i MATLAB-a, linter, profiler, menedżer pakietów, serwer języka, debugger). Typowane
 funkcje `@jit` / `@aot` / `@parallel` są kompilowane do kodu natywnego przez systemowy kompilator C++.
 JIT całych programów (LLVM) jest planowany.
@@ -26,6 +27,8 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/lexer.*` | Tokeny (nowa linia = biały znak), f-stringi i `$"..."`, `b"..."`, sufiksy liczb (`i32`, `f32`, `4i`) |
 | `src/parser.*`, `src/ast.h` | Parser rekurencyjny: bloki `{ }`, wymagany `;`, `fun`/`met`/`con`, modyfikatory składowych, `prop`, `where`, lambdy `x => ...`, bloki `test`, LINQ, wzorce `match` |
 | `src/value.h`, `src/objects.cpp` | Wartości, słowniki z zachowaniem kolejności, równość, haszowanie, `str`/`repr`, formatowanie |
+| `src/vm.*` | Maszyna rejestrowa: tłumaczy proste funkcje i metody na instrukcje przy pierwszym wywołaniu. Domknięcia przechwytujące zmienne, `try`, `with`, `match`, `defer`, `async` i generatory wykonuje interpreter drzewa. `AXIOM_VM=0` wyłącza maszynę (wyniki muszą być te same) |
+| `src/alloc.cpp` | Alokator małych bloków zastępujący `new` / `delete`; wyłącza go `-DAXIOM_SYSTEM_MALLOC` (np. dla AddressSanitizer) |
 | `src/fast.h` | Szybkie ścieżki interpretera: odczyt bez kopiowania, arytmetyka, proste wywołania, bloki bez własnego zasięgu |
 | `src/check.*` | Kontrola przed uruchomieniem: własność, zależności (`needs`), nagłówki kerneli `@cuda`; `axiom check --fix`, `axiom needs` |
 | `src/proptest.cpp` | Testy własności: losowanie danych według typu i upraszczanie przykładu |
@@ -101,8 +104,8 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 
 | Obszar | Zachowanie dziś | Docelowo |
 |---|---|---|
-| Wykonanie | Interpreter AST: w 10 programach z `bench/` średnio ok. 1,2 czasu CPythona 3.14 (od 0,55 w pętli zmiennoprzecinkowej do 1,6–2,1 dla obiektów i wywołań). Generatory zajmują ok. 1,2 czasu CPythona, właściwości z kodem 1,5–2, a wyjątki ok. 2–2,5 (ok. 0,25 µs za zgłoszenie) | Bytecode + VM, JIT całych programów (LLVM ORC) |
-| `@jit`, `@aot`, `@parallel` | Tylko typowany podzbiór (`bool`, `int`, `float`, `Matrix`, `List<f64>`, `List<int>`); wymagany kompilator C++. `@jit` poza podzbiorem wraca do interpretera, `@aot` i `@jit(strict = true)` zgłaszają błąd | Pełny język, bez zewnętrznego kompilatora |
+| Wykonanie | Maszyna rejestrowa i interpreter AST: w 10 programach z `bench/` średnio ok. 0,6 czasu CPythona 3.14 (od 0,15 w pętli zmiennoprzecinkowej do 1,0 dla tekstów i wywołań). Wolniejsze niż w CPythonie: generatory (ok. 1,2), tworzenie obiektów i małe funkcje (1,1–1,5), wyjątki (1,5), właściwości z kodem (1,9), argumenty domyślne i nazwane (2–2,3) | Maszyna dla wszystkich funkcji, JIT całych programów (LLVM ORC) |
+| `@jit`, `@aot`, `@parallel` | Tylko typowany podzbiór (`bool`, `int`, `float`, `Matrix`, `List<f64>`, `List<int>`); wymagany kompilator C++. Szybkość jak w C++ (`bench/native.ps1`), ale listy są kopiowane przy każdym wywołaniu. `@jit` poza podzbiorem wraca do interpretera, `@aot` i `@jit(strict = true)` zgłaszają błąd | Pełny język, bez zewnętrznego kompilatora |
 | `@layout`, `@export` | Akceptowane, bez wpływu na wykonanie | Układ pamięci i biblioteki dla C |
 | `parallel for`, `parallel from`, `.par()` | W interpreterze wykonywane sekwencyjnie; `parallel for` w funkcjach `@jit` używa wielu rdzeni | Wiele rdzeni także w kodzie interpretowanym |
 | `spawn`, `async`/`await` | Zadania przełączane kooperacyjnie na jednym wątku systemowym | Wiele wątków |

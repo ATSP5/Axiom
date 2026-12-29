@@ -302,6 +302,42 @@ Value Interp::evalE(Node* e, const EnvRef& env) {
     }
 }
 
+// Zakres a to b step st; granice zmiennoprzecinkowe dają listę liczb.
+Value Interp::makeRange(const Value& a, const Value& b, const Value& st, bool inclusive) {
+    if ((a.isFloat() || b.isFloat() || st.isFloat()) && a.isNum() && b.isNum() && st.isNum()) {
+        // zakres zmiennoprzecinkowy (jak dwukropek w MATLAB: 0:0.25:1) — liczba elementów liczona
+        // z tolerancją błędu zaokrągleń, elementy jako start + k * krok (bez kumulacji błędu)
+        double lo = a.num(), hi = b.num(), s = st.num();
+        if (s == 0) raise("ValueError", "krok zakresu nie może być zerem");
+        if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(s))
+            raise("ValueError", "granice i krok zakresu muszą być skończone");
+        double q = (hi - lo) / s;
+        double tol = 3 * 2.220446049250313e-16 * std::max(std::fabs(lo), std::fabs(hi)) / std::fabs(s) + 1e-10;
+        std::vector<Value> items;
+        if (q >= -tol) {
+            double n = std::floor(q + tol);
+            if (n > 1e8) raise("MemoryError", "zakres ma zbyt wiele elementów");
+            int64_t cnt = (int64_t)n;
+            items.reserve((size_t)cnt + 1);
+            for (int64_t k = 0; k <= cnt; k++) {
+                double x = lo + (double)k * s;
+                if (k == cnt && std::fabs(x - hi) <= tol * std::fabs(s)) x = hi;   // dokładny koniec
+                items.push_back(Value::flt(x));
+            }
+        }
+        return mkList(std::move(items));
+    }
+    auto toI = [&](const Value& v) -> int64_t {
+        if (v.isInt()) return v.i;
+        if (v.isBool()) return v.b;
+        raise("TypeError", "granice zakresu muszą być liczbami całkowitymi, nie '" + typeName(v) + "'");
+    };
+    int64_t lo = toI(a), hi = toI(b), step = toI(st);
+    if (step == 0) raise("ValueError", "krok zakresu nie może być zerem");
+    if (inclusive) hi += step > 0 ? 1 : -1;
+    return Value::obj(makeObj<RangeObj>(lo, hi, step));
+}
+
 AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
     switch (e->k) {
         case NK::Int:
@@ -452,38 +488,7 @@ AX_NOINLINE Value Interp::evalSlow(Node* e, const EnvRef& env) {
             EV(b, e->b);
             Value st = e->c ? evalE(e->c, env) : Value::integer(1);
             if (st.isErr()) return st;
-            if ((a.isFloat() || b.isFloat() || st.isFloat()) && a.isNum() && b.isNum() && st.isNum()) {
-                // zakres zmiennoprzecinkowy (jak dwukropek w MATLAB: 0:0.25:1) — liczba elementów liczona
-                // z tolerancją błędu zaokrągleń, elementy jako start + k * krok (bez kumulacji błędu)
-                double lo = a.num(), hi = b.num(), s = st.num();
-                if (s == 0) raise("ValueError", "krok zakresu nie może być zerem");
-                if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(s))
-                    raise("ValueError", "granice i krok zakresu muszą być skończone");
-                double q = (hi - lo) / s;
-                double tol = 3 * 2.220446049250313e-16 * std::max(std::fabs(lo), std::fabs(hi)) / std::fabs(s) + 1e-10;
-                std::vector<Value> items;
-                if (q >= -tol) {
-                    double n = std::floor(q + tol);
-                    if (n > 1e8) raise("MemoryError", "zakres ma zbyt wiele elementów");
-                    int64_t cnt = (int64_t)n;
-                    items.reserve((size_t)cnt + 1);
-                    for (int64_t k = 0; k <= cnt; k++) {
-                        double x = lo + (double)k * s;
-                        if (k == cnt && std::fabs(x - hi) <= tol * std::fabs(s)) x = hi;   // dokładny koniec
-                        items.push_back(Value::flt(x));
-                    }
-                }
-                return mkList(std::move(items));
-            }
-            auto toI = [&](const Value& v) -> int64_t {
-                if (v.isInt()) return v.i;
-                if (v.isBool()) return v.b;
-                raise("TypeError", "granice zakresu muszą być liczbami całkowitymi, nie '" + typeName(v) + "'");
-            };
-            int64_t lo = toI(a), hi = toI(b), step = toI(st);
-            if (step == 0) raise("ValueError", "krok zakresu nie może być zerem");
-            if (e->flag) hi += step > 0 ? 1 : -1;
-            return Value::obj(makeObj<RangeObj>(lo, hi, step));
+            return makeRange(a, b, st, e->flag);
         }
         case NK::Await: {
             Value v = evalE(e->a, env); if (v.isErr()) return v;

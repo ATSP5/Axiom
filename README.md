@@ -5,8 +5,8 @@
 A scripting language with Python's ergonomics and C#-style syntax: braces, semicolons, generics, LINQ,
 and built-in matrices. Typed numeric functions marked `@jit` are compiled to native code.
 
-> **Status: early (0.2).** Programs run in a tree-walking interpreter with roughly CPython's speed; only
-> `@jit` / `@aot` / `@parallel` functions run natively, and `@cuda` kernels
+> **Status: early (0.3).** Programs run in an interpreter that is faster than CPython on average (see
+> [Performance](#performance)); only `@jit` / `@aot` / `@parallel` functions run natively, and `@cuda` kernels
 > run on NVIDIA cards. The syntax may change.
 
 ```axiom
@@ -80,7 +80,8 @@ cmake -B build && cmake --build build
 ./bin/axiom examples/hello.ax
 ```
 
-There are no prebuilt binaries yet. Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
+Prebuilt archives (Windows x64, Linux x64, macOS arm64) are attached to releases, starting with 0.3.0: unpack one and
+run `bin/axiom`. Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
 
 Next: the [language guide](docs/spec.en.md) and the [examples](#examples).
 
@@ -141,24 +142,41 @@ fun(f64) basel(n: int) {
 | `basel(5_000_000)` | Time |
 |---|---|
 | Axiom with `@jit` | 4 ms |
-| Axiom interpreter (no `@jit`) | 154–157 ms |
-| CPython 3.14 | 295–296 ms |
+| Axiom interpreter (no `@jit`) | 40 ms |
+| CPython 3.14 | 297 ms |
 
-Best of 5 calls in each of two runs on a Ryzen 9 8940HX under Windows 11, excluding compilation. This is one
-small loop that suits Axiom well. Across the 10 programs in [bench/](bench/) the interpreter takes about 1.2×
-CPython's time (geometric mean):
+**Interpreter.** Most functions run in a register VM; those that use closures, `try`, `with` or `match` run in the
+slower tree-walking interpreter. Across the 10 programs in [bench/](bench/) Axiom takes about 0.6× CPython's time
+(geometric mean):
 
 | Program | Time vs. CPython | Program | Time vs. CPython |
 |---|---|---|---|
-| float loop | 0.55× | dictionaries | 1.3× |
-| integer loop | 0.8× | strings | 1.3–1.4× |
-| sorting, comprehensions | 0.9× | objects | 1.6–2.1× |
-| matrix product on lists | 1.2× | recursive calls | 1.9–2.3× |
-| prime sieve | 1.3× | | |
+| float loop | 0.15× | sorting, comprehensions | 0.75× |
+| integer loop | 0.23× | objects | 0.9× |
+| matrix product on lists | 0.5× | strings | 1.0× |
+| prime sieve | 0.55× | recursive calls | 1.0× |
+| dictionaries | 0.6× | | |
 
-Not in that set: generators take about 1.2× CPython's time, properties with a body 1.5–2×, and raising and
-catching an exception 2–2.5× (about 0.25 µs). Run it yourself:
-`powershell -ExecutionPolicy Bypass -File bench/run.ps1`.
+Some things are still slower than in CPython: generators (about 1.2×), creating objects and calling small functions
+or methods (1.1–1.5×), properties with a body (1.9×), keyword and default arguments (2–2.3×), and raising and
+catching an exception (1.5×).
+
+**Native code.** `@jit` functions against the same algorithms in C++ (MSVC, `/O2`):
+
+| Function | Time vs. C++ | Function | Time vs. C++ |
+|---|---|---|---|
+| sum of a series | 1.0× | dot product (tensors) | 1.0× |
+| primes by division | 1.0× | heat stencil (tensors) | 1.0× |
+| recursive Fibonacci | 1.1× | matrix product (tensors) | 0.6× |
+| Mandelbrot set | 1.0× | prime sieve on a new `List<int>` | 4.2× |
+| Collatz sequences | 0.9× | | |
+
+Index checks stay on. In an inner loop over integers they are made once, before the loop, when the indices have the form
+`i`, `i + c` or `c`. Lists are copied on every call, so use tensors for large data. The matrix product beats
+this C++ version only because MSVC vectorizes the generated loop and not the handwritten one.
+
+All figures come from one machine (Ryzen 9 8940HX, Windows 11), best of several runs, without compilation time. Run them
+yourself: `powershell -ExecutionPolicy Bypass -File bench/run.ps1` and `bench/native.ps1`.
 
 ## GPU (NVIDIA CUDA)
 
@@ -236,7 +254,7 @@ breakpoints. The extension looks for `bin\axiom.exe` in the open folder; elsewhe
 ## Not there yet
 
 - GPU: queries on the GPU, structs in kernels, and cards from other vendors.
-- Bytecode VM and an LLVM JIT for whole programs.
+- An LLVM JIT for whole programs.
 - Interpreted code runs on one thread, including tasks and `.par()` queries. `parallel for` uses several cores
   only inside `@jit` functions.
 - Type checking before the program runs.
@@ -250,6 +268,7 @@ The full list is in [docs/implementacja.md](docs/implementacja.md) (Polish).
 - [Full specification](docs/spec.md) (Polish; planned features are marked)
 - [Grammar](docs/grammar.ebnf)
 - [Implementation status](docs/implementacja.md) (Polish)
+- [Changelog](CHANGELOG.md)
 
 ## Examples
 
@@ -264,7 +283,8 @@ The full list is in [docs/implementacja.md](docs/implementacja.md) (Polish).
 | [concurrency.ax](examples/concurrency.ax) | `spawn`, `async` / `await`, channels, timeouts |
 | [tests.ax](examples/tests.ax) | tests and property tests |
 | [numbers.ax](examples/numbers.ax), [matrices.ax](examples/matrices.ax) | complex numbers, ranges, bytes; linear equations, regression, a plot |
-| [native.ax](examples/native.ax) | `@jit`, `parallel for`, `@parallel` |
+| [log_report.ax](examples/log_report.ax) | a practical script: files, regular expressions, a query, JSON |
+| [native.ax](examples/native.ax), [performance.ax](examples/performance.ax) | `@jit`, `parallel for`, `@parallel`; interpreter and native code compared |
 | [tensors.ax](examples/tensors.ax) | tensors on the CPU and the GPU |
 | [cuda.ax](examples/cuda.ax), [cuda_reduction.ax](examples/cuda_reduction.ax), [cuda_streams.ax](examples/cuda_streams.ax) | GPU kernels, shared memory and atomics, streams and several cards |
 | [guessing_game.ax](examples/guessing_game.ax) | an interactive game |

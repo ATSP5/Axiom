@@ -1,0 +1,56 @@
+# Maszyna rejestrowa (src/vm.cpp) musi dawać te same wyniki i komunikaty co interpreter drzewa (AXIOM_VM=0).
+class A { n: int = 1; con(n = 5) { this.n = n; } met inc(k = 1, *r) { n += k; return n; } met dyn(v) { fresh = v; this.fresh2 = v; return fresh; } met loc() { zz = 3; zz += 1; return zz; }
+  prop dbl { get { return n * 2; } } met me() { return this; } met bad() { return this.nope; } }
+class B(A) { con(n) { super().con(n + 1); this.extra = [n]; } met inc(k = 1) { return super().inc(k) * 10; } }
+a = A(); b = B(2);
+print(a.inc(), a.inc(4), b.inc(), b.inc(k = 3), a.dbl, b.dbl, a.dyn(7), a.loc(), b.extra);
+fun t(f) { try { return f(); } except Exception as e { return f"{type(e).__name__}: {e}"; } }
+print(t(lambda => a.bad())); print(t(lambda => A(1, 2, 3))); print(t(lambda => B())); print(t(lambda => a.fresh));
+fun d(x, y = 2, z: int = 3) { return (x, y, z); }
+print(d(1), d(1, z = 9), d(y = 1, x = 2), t(lambda => d()), t(lambda => d(1, q = 2)), t(lambda => d(1, 2, "s")), t(lambda => d(1, x = 1)));
+fun ld(mut x = [1]) { x.append(2); return x; }
+print(ld(), ld());
+fun un() { if false { u = 1; } return u; }
+print(t(un));
+fun lab() { r = []; for i in range(5) { if i == 1 { continue; } if i == 3 { break; } r.append(i); } else { r.append("e"); } for i in range(2) { r.append(i); } else { r.append("else"); } return r; }
+print(lab());
+fun sl(x) { return (x[1:3], x[-1], x[::-1], x[:2]); }
+print(sl([1, 2, 3, 4]), sl("abcd"), sl("żółw"), sl((1, 2, 3)));
+fun er(x, i) { return x[i]; }
+print(t(lambda => er([1], 5)), t(lambda => er({"a": 1}, "b")), t(lambda => er("ab", 9)), t(lambda => 1 // 0), t(lambda => er(5, 1)));
+fun ar(x, y) { return (x + y, x - y, x * y, x / y, x // y, x % y, x ** 2, x < y, x == y, -x); }
+print(ar(7, -2), ar(7.5, 2), ar(2 ** 70, 3), ar(9223372036854775807, 2), ar(-7, 3), t(lambda => ar("a", 1)));
+fun ov(x) { x += 1; x *= 2; return x; }
+print(ov(9223372036854775807), ov(1.5), t(lambda => ov("a")));
+fun comp(n) { q = 3; return ([x * q for x in range(n) if x % 2], dict([(x, x * x) for x in range(3)]), sorted(set([x % 2 for x in range(5)])), [(x, y) for x in range(2) for y in "ab"]); }
+print(comp(6));
+fun mm(x, y) { return (min(x, y), max(x, y), abs(x), len(str(x))); }
+print(mm(1, 2.5), mm(-3, 2), mm(-9223372036854775807 - 1, 0));
+fun str2() { s = "ab"; w = {s: 1}; s += "c"; s += "d"; w[s] = 2; k = s; s += "e"; w[s] = 3; return (w, w["abcd"], w["abcde"], k); }
+print(str2());
+fun ch(s) { r = ""; for c in s { r = c + r; } return r; } print(ch("abc"), ch("zażółć"));
+fun mod(mut l) { for x in list(l) { if len(l) < 6 { l.append(x); } } return l; } print(mod([1, 2]));
+fun nest() { a = [1]; for x in a { for y in [x, x + 1] { for z in "ab" { a2 = (x, y, z); } } } return a2; } print(t(nest));
+class P { con(v) { this.v = v; } met __add__(o) { return P(v + o.v); } met __eq__(o) { return v == o.v; } met __str__() { return f"P{v}"; } met __len__() { return v; } met __getitem__(i) { return i * v; } met __del__() { } }
+fun ops() { p = P(3); q = P(4); return (str(p + q), p == q, p == P(3), len(p), p[5]); } print(ops());
+A.inc = lambda k => 42; print(t(lambda => a.inc()));
+fun leak() { for i in range(3) { x = P(i); } return "ok"; } print(leak());
+fun er2() { x = [1, 2]; return x.foo(); } print(t(er2));
+fun deepErr(n) { if n == 0 { return [][0]; } return deepErr(n - 1); }
+print(t(lambda => deepErr(3)));
+# iteratory w rejestrach, stosy zadań, rekurencja, wywołania zwrotne
+import asyncio;
+fun mix(n) { r = []; for i in range(n) { a = str(i) + "x"; for c in a { r.append([c, a]); } for j in 0 to 2 { r.append((j, a)); } for k, v in ({"q": a, "z": [i]}).items() { r.append(v); } } return len(r); }
+fun deep(n) { if n == 0 { return 0; } t = [n]; for x in t { return deep(n - 1) + x; } }
+fun inf(n) { return inf(n + 1); }
+fun gen(n) { for i in range(n) { yield mix(i) + deep(i); } }
+fun raiser(n) { for x in [str(n)] { if n == 0 { raise ValueError("koniec " + x); } raiser(n - 1); } }
+async fun job(k) { s = 0; for i in range(20) { s += mix(i % 4) + deep(10); await asyncio.sleep(0); } return s + k; }
+print(mix(50), deep(300), sum(gen(30)));
+for q in range(5) { try { inf(0); } except RecursionError as e { print("rec"); } try { raiser(20); } except ValueError as e { print(e); } }
+async fun mainx() { r = await asyncio.gather(*[job(k) for k in range(20)]); print(sum(r)); }
+asyncio.run(mainx());
+fun cb(x) { return deep(x % 7) + mix(2); }
+print(sum(map(cb, range(200))), sorted([3, 1, 2], key = lambda x => -cb(x))[0]);
+from collections import Counter, defaultdict;
+dz = defaultdict(int); dz["q"] += 2; print(dict(Counter("abca")), dict(dz), dict({"a": 1}, b = 2));

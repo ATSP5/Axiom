@@ -148,7 +148,9 @@ static Value ctorDict(Interp& I, Value, Args& a) {
     argCount(I, a, 0, 1, "dict");
     auto d = makeObj<DictObj>();
     if (!a.pos.empty()) {
-        if (isKind(a.pos[0], Kind::Dict)) as<DictObj>(a.pos[0])->each([&](const Value& k, const Value& v) { d->set(k, v); });
+        const Value* b = I.backing(a.pos[0]);      // także Counter, defaultdict i inne klasy dziedziczące po dict
+        const Value& src = b && isKind(*b, Kind::Dict) ? *b : a.pos[0];
+        if (isKind(src, Kind::Dict)) as<DictObj>(src)->each([&](const Value& k, const Value& v) { d->set(k, v); });
         else for (auto& p : I.toVector(a.pos[0])) {
             auto kv = I.toVector(p);
             if (kv.size() != 2) I.raise("ValueError", "dict() wymaga par (klucz, wartość)");
@@ -355,7 +357,7 @@ static Value sortedImpl(Interp& I, std::vector<Value> items, const Value& key, b
     std::vector<Value> out;
     out.reserve(items.size());
     for (size_t i : idx) out.push_back(items[i]);
-    return mkList(out);
+    return mkList(std::move(out));
 }
 static Value bSorted(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "sorted");
@@ -371,8 +373,16 @@ static Value bEnumerate(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 2, "enumerate");
     int64_t start = a.pos.size() > 1 ? argInt(I, a, 1, "enumerate") : kwOr(a, "start", Value::integer(0)).i;
     std::vector<Value> out;
-    I.iterate(a.pos[0], [&](const Value& x) { out.push_back(mkTuple({Value::integer(start++), x})); return true; });
-    return mkList(out);
+    if (isKind(a.pos[0], Kind::List)) out.reserve(as<ListObj>(a.pos[0])->items.size());
+    I.iterate(a.pos[0], [&](const Value& x) {
+        auto t = makeObj<TupleObj>();
+        t->items.reserve(2);
+        t->items.push_back(Value::integer(start++));
+        t->items.push_back(x);
+        out.push_back(Value::obj(std::move(t)));
+        return true;
+    });
+    return mkList(std::move(out));
 }
 static Value bZip(Interp& I, Value, Args& a) {
     std::vector<std::vector<Value>> cols;
@@ -385,14 +395,14 @@ static Value bZip(Interp& I, Value, Args& a) {
         for (auto& c : cols) row.push_back(c[i]);
         out.push_back(mkTuple(row));
     }
-    return mkList(out);
+    return mkList(std::move(out));
 }
 static Value bMap(Interp& I, Value, Args& a) {
     argCount(I, a, 2, SIZE_MAX, "map");
     if (a.pos.size() == 2) {
         std::vector<Value> out;
         I.iterate(a.pos[1], [&](const Value& x) { out.push_back(I.call1(a.pos[0], x)); return true; });
-        return mkList(out);
+        return mkList(std::move(out));
     }
     std::vector<std::vector<Value>> cols;
     size_t n = SIZE_MAX;
@@ -403,7 +413,7 @@ static Value bMap(Interp& I, Value, Args& a) {
         for (auto& col : cols) c.pos.push_back(col[i]);
         out.push_back(I.call(a.pos[0], c));
     }
-    return mkList(out);
+    return mkList(std::move(out));
 }
 static Value bFilter(Interp& I, Value, Args& a) {
     argCount(I, a, 2, 2, "filter");
@@ -412,7 +422,7 @@ static Value bFilter(Interp& I, Value, Args& a) {
         if (a.pos[0].isNone() ? I.truthy(x) : I.truthy(I.call1(a.pos[0], x))) out.push_back(x);
         return true;
     });
-    return mkList(out);
+    return mkList(std::move(out));
 }
 static Value bAny(Interp& I, Value, Args& a) {
     argCount(I, a, 1, 1, "any");
@@ -652,7 +662,7 @@ METHOD(sSplit) {
             out.push_back(mkStr(s.substr(i, j - i)));
             i = j;
         }
-        return mkList(out);
+        return mkList(std::move(out));
     }
     if (!isKind(sepV, Kind::Str)) I.raise("TypeError", "split(): separator musi być tekstem");
     const std::string& sep = as<StrObj>(sepV)->s;
@@ -666,7 +676,7 @@ METHOD(sSplit) {
         start = p + sep.size();
     }
     out.push_back(mkStr(s.substr(start)));
-    return mkList(out);
+    return mkList(std::move(out));
 }
 METHOD(sSplitlines) {
     std::vector<Value> out;
@@ -680,12 +690,17 @@ METHOD(sSplitlines) {
         }
     }
     if (start < s.size()) out.push_back(mkStr(s.substr(start)));
-    return mkList(out);
+    return mkList(std::move(out));
 }
 METHOD(sJoin) {
     argCount(I, a, 1, 1, "join");
     std::string out;
     bool first = true;
+    if (isKind(a.pos[0], Kind::List)) {
+        size_t total = 0;
+        for (auto& x : as<ListObj>(a.pos[0])->items) if (isKind(x, Kind::Str)) total += as<StrObj>(x)->s.size() + S.size();
+        out.reserve(total);
+    }
     I.iterate(a.pos[0], [&](const Value& x) {
         if (!isKind(x, Kind::Str)) I.raise("TypeError", "join(): element typu '" + I.typeName(x) + "' nie jest tekstem");
         if (!first) out += S;
@@ -693,7 +708,7 @@ METHOD(sJoin) {
         out += as<StrObj>(x)->s;
         return true;
     });
-    return mkStr(out);
+    return mkStr(std::move(out));
 }
 METHOD(sReplace) {
     argCount(I, a, 2, 3, "replace");
@@ -1088,7 +1103,7 @@ METHOD(fReadlines) {
     needOpen(I, F);
     std::vector<Value> out;
     I.iterate(self, [&](const Value& l) { out.push_back(mkStr(normalizeNewlines(as<StrObj>(l)->s))); return true; });
-    return mkList(out);
+    return mkList(std::move(out));
 }
 METHOD(fWrite) {
     needOpen(I, F);
@@ -1415,7 +1430,7 @@ Value Interp::nativeModule(const std::string& name) {
 #else
         const char* plat = "linux";
 #endif
-        return makeModule("sys", {{"argv", mkList(av)}, {"version", mkStr("Axiom 0.2.0")}, {"stdout", sysStream(*this, false)},
+        return makeModule("sys", {{"argv", mkList(av)}, {"version", mkStr("Axiom 0.3.0")}, {"stdout", sysStream(*this, false)},
                                   {"stderr", sysStream(*this, true)}, {"stdin", sysStream(*this, false)},
                                   {"platform", mkStr(plat)}, {"path", mkList(paths)}, {"exit", mkBuiltin("exit", bExit)},
                                   {"executable", mkStr(selfExe)}});
