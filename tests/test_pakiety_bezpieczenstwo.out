@@ -1,0 +1,17 @@
+adres 0 1 false
+adres 1 1 false
+adres 2 1 false
+adres 3 1 false
+adres 4 1 false
+posrednia 1 false
+1 axiom install: zależność 'x': niedozwolona wartość '--upload-pack=touch ZNACZNIK'
+1 axiom install: zależność 'x': niedozwolona wartość '--orphan'
+1 axiom install: niedozwolona nazwa pakietu '../../../poza' (litery, cyfry, '_', '-' i '.' w środku)
+1 axiom install: niedozwolona nazwa pakietu 'a/b' (litery, cyfry, '_', '-' i '.' w środku)
+remove 0 true
+update 1 true
+git 0 true 1
+ponownie true
+git 0 true 2
+ponownie true
+[exit 0]

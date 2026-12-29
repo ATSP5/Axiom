@@ -1430,7 +1430,7 @@ Value Interp::nativeModule(const std::string& name) {
 #else
         const char* plat = "linux";
 #endif
-        return makeModule("sys", {{"argv", mkList(av)}, {"version", mkStr("Axiom 0.3.0")}, {"stdout", sysStream(*this, false)},
+        return makeModule("sys", {{"argv", mkList(av)}, {"version", mkStr("Axiom 0.3.1")}, {"stdout", sysStream(*this, false)},
                                   {"stderr", sysStream(*this, true)}, {"stdin", sysStream(*this, false)},
                                   {"platform", mkStr(plat)}, {"path", mkList(paths)}, {"exit", mkBuiltin("exit", bExit)},
                                   {"executable", mkStr(selfExe)}});

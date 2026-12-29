@@ -11,6 +11,9 @@
 #include "interp.h"
 #include "tools.h"
 #include "native.h"
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +21,16 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace ax {
 
@@ -67,49 +80,138 @@ Value readToml(Interp& I, const std::string& path) {
     return tomlParseText(I, src);
 }
 
-std::string shellQuote(const std::string& s) {
-    std::string o = "\"";
-    for (char c : s) { if (c == '"') o += "\\\""; else o += c; }
-    return o + "\"";
+// Uruchamia git bez powłoki: argumenty (adresy i nazwy z cudzych axiom.toml) trafiają do programu dosłownie.
+// out: przechwycone wyjście (błędy są wtedy pomijane). Wynik: kod wyjścia, -1 = nie udało się uruchomić.
+#ifdef _WIN32
+std::wstring wide(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    if (n) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
 }
-int runCmd(const std::string& cmd) {
+std::wstring winQuote(const std::wstring& a) {           // odwrotność CommandLineToArgvW
+    std::wstring o = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { slashes++; continue; }
+        o.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+        slashes = 0;
+        o += c;
+    }
+    o.append(2 * slashes, L'\\');
+    return o + L"\"";
+}
+// Tylko z PATH: CreateProcess szukałby najpierw w bieżącym katalogu, czyli w cudzym projekcie.
+std::wstring findGit() {
+    const DWORD n = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    std::wstring path(n, L'\0');
+    if (n) path.resize(GetEnvironmentVariableW(L"PATH", &path[0], n));
+    for (size_t i = 0; i <= path.size();) {
+        size_t e = std::min(path.find(L';', i), path.size());
+        std::wstring dir = path.substr(i, e - i);
+        i = e + 1;
+        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') dir = dir.substr(1, dir.size() - 2);
+        if (!fs::path(dir).is_absolute()) continue;
+        std::error_code ec;
+        const fs::path exe = fs::path(dir) / L"git.exe";
+        if (fs::is_regular_file(exe, ec)) return exe.wstring();
+    }
+    return L"";
+}
+int runGit(const std::vector<std::string>& args, std::string* out = nullptr) {
     std::fflush(stdout);
-#ifdef _WIN32
-    return std::system(("\"" + cmd + "\"").c_str());   // cmd.exe /c usuwa zewnętrzne cudzysłowy
-#else
-    return std::system(cmd.c_str());
-#endif
+    const std::wstring exe = findGit();
+    if (exe.empty()) return -1;
+    std::wstring cmd = winQuote(exe);
+    for (auto& a : args) cmd += L" " + winQuote(wide(a));
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr, nul = INVALID_HANDLE_VALUE;
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    if (out) {
+        if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = nul; si.hStdOutput = wr; si.hStdError = nul;
+    }
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    if (wr) CloseHandle(wr);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (ok && out) {
+        char buf[512];
+        DWORD got = 0;
+        while (ReadFile(rd, buf, sizeof buf, &got, nullptr) && got) out->append(buf, got);
+    }
+    if (rd) CloseHandle(rd);
+    if (!ok) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
 }
-std::string captureCmd(const std::string& cmd) {
-#ifdef _WIN32
-    std::FILE* f = _popen(("\"" + cmd + "\"").c_str(), "r");
 #else
-    std::FILE* f = popen(cmd.c_str(), "r");
-#endif
-    if (!f) return "";
-    std::string out;
-    char buf[512];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
-#ifdef _WIN32
-    _pclose(f);
-#else
-    pclose(f);
-#endif
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
-    return out;
+int runGit(const std::vector<std::string>& args, std::string* out = nullptr) {
+    std::fflush(stdout);
+    std::vector<char*> argv{const_cast<char*>("git")};
+    for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    int fd[2] = {-1, -1};
+    if (out && pipe(fd) != 0) return -1;
+    const pid_t pid = fork();
+    if (pid < 0) { if (out) { close(fd[0]); close(fd[1]); } return -1; }
+    if (pid == 0) {
+        if (out) {
+            dup2(fd[1], 1);
+            const int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) dup2(nul, 2);
+            close(fd[0]);
+            close(fd[1]);
+        }
+        execvp("git", argv.data());
+        _exit(127);
+    }
+    if (out) {
+        close(fd[1]);
+        char buf[512];
+        for (;;) {
+            const ssize_t n = read(fd[0], buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            out->append(buf, (size_t)n);
+        }
+        close(fd[0]);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) return -1;
+    return !WIFEXITED(st) ? 1 : WEXITSTATUS(st) == 127 ? -1 : WEXITSTATUS(st);
 }
-#ifdef _WIN32
-const char* kNull = "2>NUL";
-#else
-const char* kNull = "2>/dev/null";
 #endif
+
+// Nazwa pakietu jest też nazwą jego katalogu w .axiom/pakiety: litery, cyfry, _, - i kropka w środku.
+bool validName(const std::string& n) {
+    if (n.empty() || n.front() == '.' || n.front() == '-' || n.back() == '.') return false;
+    for (unsigned char c : n) if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.' || c >= 128)) return false;
+    return true;
+}
 
 struct Resolved {
     std::string name, source, dir, url, rev, commit, version;   // dir: względem katalogu projektu
 };
 
 [[noreturn]] void pkgFail(const std::string& msg) { throw std::runtime_error(msg); }
+
+void needName(const std::string& n) {
+    if (!validName(n)) pkgFail(std::string(T("niedozwolona nazwa pakietu '", "invalid package name '")) + n + "'" +
+                               T(" (litery, cyfry, '_', '-' i '.' w środku)", " (letters, digits, '_', '-' and inner '.')"));
+}
+// Wartość zaczynająca się od '-' byłaby dla gita opcją.
+void needGitValue(const std::string& name, const std::string& v) {
+    if (!v.empty() && v.front() == '-') pkgFail(std::string(T("zależność '", "dependency '")) + name + T("': niedozwolona wartość '", "': invalid value '") + v + "'");
+}
 
 // Pobiera (git) lub lokalizuje (path) zależność i rekurencyjnie jej zależności.
 struct Installer {
@@ -134,6 +236,7 @@ struct Installer {
     }
 
     void resolveOne(const std::string& name, const Value& spec, const fs::path& base, const std::string& parent) {
+        needName(name);
         Resolved r;
         r.name = name;
         std::string path = sget(spec, "path"), git = sget(spec, "git");
@@ -153,18 +256,22 @@ struct Installer {
             dir = root / ".axiom" / "pakiety" / P(name);
             auto lk = locked.find(name);
             std::string want = lk != locked.end() && lk->second.url == git && lk->second.rev == r.rev ? lk->second.commit : "";
+            for (auto& v : {git, r.rev, want}) needGitValue(name, v);
             if (!fs::exists(dir / ".git", ec)) {
                 fs::create_directories(dir.parent_path(), ec);
                 if (verbose) std::printf("%s %s (%s%s%s)\n", T("Pobieranie", "Fetching"), name.c_str(), git.c_str(), r.rev.empty() ? "" : " @ ", r.rev.c_str());
-                std::string cmd = "git -c advice.detachedHead=false clone --quiet ";
-                if (want.empty() && !r.rev.empty() && dget(spec, "rev").isNone()) cmd += "--depth 1 --branch " + shellQuote(r.rev) + " ";
-                cmd += shellQuote(git) + " " + shellQuote(u8(dir));
-                if (runCmd(cmd) != 0) pkgFail(std::string(T("nie udało się pobrać pakietu '", "failed to fetch package '")) + name + "' (git clone " + git + ")");
+                std::vector<std::string> cmd = {"-c", "advice.detachedHead=false", "-c", "protocol.ext.allow=never", "clone", "--quiet"};
+                if (want.empty() && !r.rev.empty() && dget(spec, "rev").isNone()) cmd.insert(cmd.end(), {"--depth", "1", "--branch", r.rev});
+                cmd.insert(cmd.end(), {"--", git, u8(dir)});
+                const int rc = runGit(cmd);
+                if (rc == -1) pkgFail(T("nie znaleziono programu git", "the git program was not found"));
+                if (rc != 0) pkgFail(std::string(T("nie udało się pobrać pakietu '", "failed to fetch package '")) + name + "' (git clone " + git + ")");
                 std::string target = !want.empty() ? want : (!dget(spec, "rev").isNone() ? r.rev : "");
-                if (!target.empty() && runCmd("git -c advice.detachedHead=false -C " + shellQuote(u8(dir)) + " checkout --quiet " + shellQuote(target)) != 0)
+                if (!target.empty() && runGit({"-c", "advice.detachedHead=false", "-C", u8(dir), "checkout", "--quiet", target, "--"}) != 0)
                     pkgFail(std::string(T("pakiet '", "package '")) + name + "': " + T("nie można przełączyć na ", "cannot check out ") + target);
             }
-            r.commit = captureCmd("git -C " + shellQuote(u8(dir)) + " rev-parse HEAD " + kNull);
+            runGit({"-C", u8(dir), "rev-parse", "HEAD"}, &r.commit);
+            while (!r.commit.empty() && std::isspace((unsigned char)r.commit.back())) r.commit.pop_back();
         } else {
             pkgFail(std::string(T("zależność '", "dependency '")) + name + T("': brak 'path' ani 'git'", "': neither 'path' nor 'git' given"));
         }
@@ -399,6 +506,7 @@ int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& a
         if (cmd == "install") return doInstall(I, root, false);
         if (cmd == "update") {
             if (!args.empty()) {   // aktualizacja wybranych pakietów git: usunięcie kopii i wpisu blokady
+                for (auto& n : args) needName(n);
                 for (auto& n : args) fs::remove_all(root / ".axiom" / "pakiety" / P(n), ec);
                 Installer tmp{I, root};
                 tmp.locked = readLock(I, root);
@@ -440,8 +548,9 @@ int toolPkg(Interp& I, const std::string& cmd, const std::vector<std::string>& a
                 bool removed = editDependency(text, section, name, nullptr);
                 if (!removed && !dev) removed = editDependency(text, "dev-dependencies", name, nullptr);
                 if (!removed) { std::fprintf(stderr, "axiom: %s '%s'\n", T("brak zależności", "no dependency"), name.c_str()); return 1; }
-                fs::remove_all(root / ".axiom" / "pakiety" / P(name), ec);
+                if (validName(name)) fs::remove_all(root / ".axiom" / "pakiety" / P(name), ec);
             } else {
+                needName(name);
                 bool hasSrc = false;
                 for (auto& kv : spec) if (kv.first == "path" || kv.first == "git") hasSrc = true;
                 if (!hasSrc) pkgFail(T("podaj --path KATALOG albo --git URL", "give --path DIR or --git URL"));

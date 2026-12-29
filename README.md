@@ -80,7 +80,7 @@ cmake -B build && cmake --build build
 ./bin/axiom examples/hello.ax
 ```
 
-Prebuilt archives (Windows x64, Linux x64, macOS arm64) are attached to releases, starting with 0.3.0: unpack one and
+Prebuilt archives (Windows x64, Linux x64, macOS arm64) are attached to releases, starting with 0.3.1: unpack one and
 run `bin/axiom`. Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
 
 Next: the [language guide](docs/spec.en.md) and the [examples](#examples).

@@ -1,0 +1,60 @@
+# axiom install nie może wykonać polecenia z cudzego axiom.toml ani wyjść poza katalog projektu.
+import sys; import os; import subprocess; import tempfile; import pathlib;
+
+fun run(args: list, kat: str) needs proc { return subprocess.run(args, capture_output = true, text = true, cwd = kat); }
+fun projekt(kat, zaleznosci: str) needs fs {
+    kat.mkdir(parents = true, exist_ok = true);
+    (kat / "axiom.toml").write_text("[package]\nname = \"p\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + zaleznosci + "\n");
+}
+
+with tempfile.TemporaryDirectory() as tmp {
+    t = pathlib.Path(tmp);
+    ax = sys.executable;
+
+    # polecenia powłoki w adresie, w gałęzi i w zależności zależności
+    zle = ["x = { git = 'brak\" & type nul > ZNACZNIK & rem \"' }", "x = { git = 'brak$(touch ZNACZNIK)' }", "x = { git = 'brak`touch ZNACZNIK`' }",
+           "x = { git = 'brak', tag = '\" & type nul > ZNACZNIK & rem \"' }", "x = { git = 'brak', tag = '$(touch ZNACZNIK)' }"];
+    for i, z in enumerate(zle) {
+        projekt(t / f"a{i}", z);
+        r = run([ax, "install"], str(t / f"a{i}"));
+        print("adres", i, r.returncode, (t / f"a{i}" / "ZNACZNIK").exists());
+    }
+    projekt(t / "posrednia", zle[1] + "\ny = { git = 'brak\" & type nul > ZNACZNIK & rem \"' }");
+    projekt(t / "app", "posrednia = { path = \"../posrednia\" }");
+    print("posrednia", run([ax, "install"], str(t / "app")).returncode, (t / "app" / "ZNACZNIK").exists());
+
+    # opcja gita zamiast adresu i nazwy spoza katalogu pakietów
+    for z in ["x = { git = '--upload-pack=touch ZNACZNIK' }", "x = { git = 'brak', rev = '--orphan' }", "\"../../../poza\" = { git = \"brak\" }", "\"a/b\" = { path = \".\" }"] {
+        projekt(t / "b", z);
+        r = run([ax, "install"], str(t / "b"));
+        print(r.returncode, r.stderr.strip());
+    }
+
+    # remove i update nie kasują katalogów poza .axiom/pakiety
+    (t / "c" / "wazne").mkdir(parents = true);
+    projekt(t / "c", "\"../../wazne\" = { path = \".\" }");
+    print("remove", run([ax, "remove", "../../wazne"], str(t / "c")).returncode, (t / "c" / "wazne").exists());
+    print("update", run([ax, "update", "../../wazne"], str(t / "c")).returncode, (t / "c" / "wazne").exists());
+
+    # zwykła instalacja z gita nadal działa: spacja w ścieżce, tag, zapis commita, powtórzenie z axiom.lock
+    repo = t / "moje repo";
+    projekt(repo, "");
+    (repo / "src").mkdir();
+    (repo / "src" / "lib.ax").write_text("fun wersja() { return 1; }\n");
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
+    for k in [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "a"], ["tag", "v1"]] { assert(run(g + k, str(repo)).returncode == 0); }
+    (repo / "src" / "lib.ax").write_text("fun wersja() { return 2; }\n");
+    assert(run(g + ["commit", "-q", "-a", "-m", "b"], str(repo)).returncode == 0);
+    adres = str(repo).replace("\\", "/");
+    for wpis in [f"p = {{ git = \"{adres}\", tag = \"v1\" }}", f"p = {{ git = \"{adres}\" }}"] {
+        app = t / ("dobry" + str(len(wpis)));
+        projekt(app, wpis);
+        (app / "src").mkdir();
+        (app / "src" / "main.ax").write_text("import p;\nprint(p.wersja());\n");
+        r = run([ax, "install"], str(app));
+        blokada = (app / "axiom.lock").read_text();
+        print("git", r.returncode, "commit = " in blokada, run([ax, "run"], str(app)).stdout.strip());
+        run([ax, "update"], str(app));
+        print("ponownie", (app / "axiom.lock").read_text() == blokada);
+    }
+}

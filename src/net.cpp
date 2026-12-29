@@ -5,6 +5,7 @@
 #include "tools.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef _WIN32
@@ -529,12 +530,23 @@ HttpResult secureRequest(Interp& I, const Url& u, const std::string& method, con
                          const std::string& body, double timeout) {
     auto quote = [](const std::string& s) { std::string o = "'"; for (char c : s) { if (c == '\'') o += "'\\''"; else o += c; } return o + "'"; };
     std::string tmpBody;
-    std::string cmd = "curl -sS -i -X " + method;
+    std::string cmd = "curl -sS -i -X " + quote(method);
     if (timeout >= 0) cmd += " --max-time " + std::to_string((int)std::max(1.0, timeout));
     for (auto& h : headers) cmd += " -H " + quote(h.first + ": " + h.second);
     if (!body.empty()) {
-        tmpBody = "/tmp/axiom_http_" + std::to_string((long)getpid()) + "_" + std::to_string((long)(nowS() * 1e6));
-        if (!writeAllFile(tmpBody, body)) I.raise("OSError", "nie można zapisać pliku tymczasowego");
+        char name[] = "/tmp/axiom_http_XXXXXX";       // mkstemp: nowy plik, dostępny tylko dla właściciela
+        const int fd = mkstemp(name);
+        if (fd < 0) I.raise("OSError", "nie można zapisać pliku tymczasowego");
+        tmpBody = name;
+        size_t done = 0;
+        while (done < body.size()) {
+            const ssize_t w = write(fd, body.data() + done, body.size() - done);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            done += (size_t)w;
+        }
+        close(fd);
+        if (done < body.size()) { std::remove(tmpBody.c_str()); I.raise("OSError", "nie można zapisać pliku tymczasowego"); }
         cmd += " --data-binary @" + quote(tmpBody);
     }
     cmd += " " + quote(u.scheme + "://" + u.host + ":" + std::to_string(u.port) + u.path) + " 2>/dev/null";

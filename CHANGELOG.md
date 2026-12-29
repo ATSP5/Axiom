@@ -1,6 +1,17 @@
 # Changelog
 
+## 0.3.1
+
+### Security
+- `axiom install`, `add` and `update` run git directly, not through a shell. Before, a crafted `git` address in `axiom.toml`,
+  also in a dependency of a dependency, could run any command. All earlier versions are affected.
+- Package names may contain only letters, digits, `_`, `-` and inner dots. Before, a name with `../` could write or delete
+  a directory outside the project.
+- Linux and macOS: the body of an HTTPS request is kept in a temporary file that only its owner can read.
+
 ## 0.3.0
+
+Not published as a release; its changes are part of 0.3.1.
 
 ### Faster
 - Most functions and methods now run in a register virtual machine. Programs in `bench/` take about 0.6× CPython 3.14's
