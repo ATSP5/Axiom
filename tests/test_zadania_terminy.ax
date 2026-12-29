@@ -1,13 +1,20 @@
 # Gdy program był zajęty i minął termin kilku zadań naraz, wznawiane są w kolejności terminów, a nie utworzenia.
+# Porównywane są rzeczywiste terminy: na obciążonym komputerze zadania mogą wystartować z opóźnieniem.
 import zadania;
 import time;
 
-async fun budzik(n: int, czas: f64) { await zadania.sleep(czas); print("koniec", n); }
+kolej = [];
+async fun budzik(czas: f64) {
+    termin = time.perf_counter() + czas;
+    await zadania.sleep(czas);
+    kolej.append(termin);
+}
 
 async fun main() {
-    t = [spawn budzik(1, 0.03), spawn budzik(2, 0.01), spawn budzik(3, 0.02)];
+    t = [spawn budzik(0.3), spawn budzik(0.1), spawn budzik(0.2)];
     await zadania.sleep(0);
-    k = time.perf_counter() + 0.08;
+    k = time.perf_counter() + 0.4;
     while time.perf_counter() < k { }      # zajęty procesor: wszystkie terminy mijają
     await gather(*t);
+    print(len(kolej), "w kolejności terminów:", kolej == sorted(kolej));
 }
