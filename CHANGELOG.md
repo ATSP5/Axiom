@@ -12,6 +12,7 @@
 ### Fixed
 - `dict(x)` accepts classes derived from `dict`, such as `Counter` and `defaultdict`.
 - `axiom fmt` keeps matrix rows and query clauses that are aligned with an opening bracket or the right-hand side.
+- Tasks whose sleep ended while the program was busy resume in the order of their deadlines.
 - `axiom --version` follows the message language.
 
 ### Added

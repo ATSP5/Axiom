@@ -78,6 +78,12 @@ bool runOne(Interp& I) {
         auto t = g_s.queue[i];
         TaskRt* r = rt(t.get());
         if (!r->pred || t->cancelRequested || r->pred()) {
+            // minął termin kilku zadań naraz (program był zajęty): pierwsze jest to z najwcześniejszym terminem
+            if (r->pred && !t->cancelRequested && r->wakeAt > 0 && r->wakeAt <= nowSec())
+                for (size_t k = i + 1; k < g_s.queue.size(); k++) {
+                    TaskRt* q = rt(g_s.queue[k].get());
+                    if (q->pred && q->wakeAt > 0 && q->wakeAt < rt(t.get())->wakeAt && q->pred()) { i = k; t = g_s.queue[k]; }
+                }
             g_s.queue.erase(g_s.queue.begin() + (std::ptrdiff_t)i);
             resumeTask(I, t);
             return true;
