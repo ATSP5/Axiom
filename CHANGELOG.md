@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
+The first release with prebuilt archives. It includes everything listed under 0.3.1 and 0.3.0.
+
+- Archives for Windows x64, Linux x64 and macOS arm64. The Linux one needs only glibc 2.35 (Ubuntu 22.04, Debian 12 or newer).
+- `cp1252` encoding in `encode` and `decode`.
 - `tools/install-vscode.ps1` installs the VS Code extension as a package. Before, it copied the folder, which current VS Code
   ignores: `.ax` files opened as plain text. The extension also finds the interpreter when another folder is open.
 
@@ -16,7 +20,7 @@
 
 ## 0.3.0
 
-Not published as a release; its changes are part of 0.3.1.
+Not published as a release; its changes are part of 0.3.2.
 
 ### Faster
 - Most functions and methods now run in a register virtual machine. Programs in `bench/` take about 0.6× CPython 3.14's

@@ -1,5 +1,5 @@
 // Axiom — typ bytes: literały b"...", bytes(...), str.encode / bytes.decode (utf-8, utf-16, ascii,
-// latin-1, cp1250), indeksowanie (int 0..255), wycinki, +, *, in, hex / fromhex, pliki w trybie binarnym.
+// latin-1, cp1250, cp1252), indeksowanie (int 0..255), wycinki, +, *, in, hex / fromhex, pliki w trybie binarnym.
 #include "interp.h"
 #include <cstdio>
 #include <cctype>
@@ -40,6 +40,17 @@ static const uint16_t kCp1250[128] = {
     0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7, 0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
 };
 
+// cp1252 różni się od latin-1 tylko bajtami 0x80..0x9F
+static const uint16_t kCp1252[32] = {
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+};
+// znak dla bajtu c >= 128 (0: bajt nieprzypisany)
+static uint16_t codePageChar(const std::string& enc, int c) {
+    if (enc == "cp1250") return kCp1250[c - 128];
+    return c < 160 ? kCp1252[c - 128] : (uint16_t)c;
+}
+
 static std::string normEnc(std::string e) {
     std::string o;
     for (char c : e) if (c != '-' && c != '_' && c != ' ') o += (char)std::tolower((unsigned char)c);
@@ -48,6 +59,7 @@ static std::string normEnc(std::string e) {
     if (o == "ascii" || o == "usascii") return "ascii";
     if (o == "latin1" || o == "iso88591" || o == "l1") return "latin1";
     if (o == "cp1250" || o == "windows1250") return "cp1250";
+    if (o == "cp1252" || o == "windows1252") return "cp1252";
     return "";
 }
 
@@ -84,7 +96,7 @@ static std::string encodeText(Interp& I, const std::string& s, const std::string
         if (enc == "ascii") { bad(cp, i); continue; }
         if (enc == "latin1") { if (cp < 256) out += (char)cp; else bad(cp, i); continue; }
         int found = -1;
-        for (int k = 0; k < 128; k++) if (kCp1250[k] == cp) { found = k; break; }
+        for (int k = 0; k < 128; k++) if (codePageChar(enc, k + 128) == cp) { found = k; break; }
         if (found >= 0) out += (char)(128 + found);
         else bad(cp, i);
     }
@@ -149,7 +161,7 @@ static std::string decodeBytes(Interp& I, const std::string& d, const std::strin
         if (c < 128) { out += (char)c; continue; }
         if (enc == "ascii") { bad(i); continue; }
         if (enc == "latin1") { utf8Append(out, c); continue; }
-        uint16_t cp = kCp1250[c - 128];
+        uint16_t cp = codePageChar(enc, c);
         if (cp) utf8Append(out, cp); else bad(i);
     }
     return out;

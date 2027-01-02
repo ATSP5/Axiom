@@ -68,7 +68,7 @@ bool writeAllFile(const std::string& path, const std::string& data) {
 
 using namespace ax;
 
-static const char* kVersion = "Axiom 0.3.1 (etap 1: Axiom Core — interpreter)";
+static const char* kVersion = "Axiom 0.3.2 (etap 1: Axiom Core — interpreter)";
 
 static void usage() {
     if (langEnglish()) {
@@ -94,7 +94,7 @@ static void usage() {
             "  axiom install | update [NAME] | deps   install / update / list dependencies (axiom.lock)\n"
             "  axiom --version\n\n"
             "Options: --lang=en|pl (message language, also AXIOM_LANG).\n"
-            "AXIOM_PATH: extra module directories (separated by ';').\n", "Axiom 0.3.1 (stage 1: Axiom Core — interpreter)");
+            "AXIOM_PATH: extra module directories (separated by ';').\n", "Axiom 0.3.2 (stage 1: Axiom Core — interpreter)");
         return;
     }
     std::printf(
@@ -631,7 +631,7 @@ static int repl(Interp& I) {
     if (langEnglish())
         std::printf("%s\nType exit() to quit. Blocks in { } may span several lines; in the console ';' after the\n"
                     "last statement is optional. Arrows: history and editing, Tab: completion, %%time <expr>: timing.\n",
-                    "Axiom 0.3.1 (stage 1: Axiom Core — interpreter)");
+                    "Axiom 0.3.2 (stage 1: Axiom Core — interpreter)");
     else
         std::printf("%s\nWpisz exit() aby zakończyć. Bloki w { } mogą obejmować wiele linii;\n"
                     "w konsoli ';' po ostatniej instrukcji można pominąć. Strzałki: historia i edycja,\n"
@@ -718,7 +718,7 @@ static int realMain(std::vector<std::string> args, const std::string& exeDir) {
     addSearchPaths(I, exeDir);
     if (args.empty()) return repl(I);
     std::string cmd = args[0];
-    if (cmd == "--version" || cmd == "-v" || cmd == "version") { std::printf("%s\n", langEnglish() ? "Axiom 0.3.1 (stage 1: Axiom Core — interpreter)" : kVersion); return 0; }
+    if (cmd == "--version" || cmd == "-v" || cmd == "version") { std::printf("%s\n", langEnglish() ? "Axiom 0.3.2 (stage 1: Axiom Core — interpreter)" : kVersion); return 0; }
     if (cmd == "--help" || cmd == "-h" || cmd == "help") { usage(); return 0; }
     std::vector<std::string> rest(args.begin() + 1, args.end());
     if (cmd == "new" || cmd == "init" || cmd == "add" || cmd == "remove" || cmd == "install" || cmd == "update" || cmd == "deps")

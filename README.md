@@ -65,6 +65,18 @@ test "largest picks the maximum" { assert(largest([1, 5, 2]) == 5); }
 
 ## Quick start
 
+**Prebuilt:** download the archive for Windows x64, Linux x64 (glibc 2.35 or newer) or macOS on Apple silicon from
+[Releases](https://github.com/ATSP5/Axiom/releases), unpack it and run:
+
+```sh
+bin/axiom examples/hello.ax
+```
+
+The files are not signed. If macOS blocks the program, run `xattr -d com.apple.quarantine bin/axiom`. Only `@jit` functions
+need a C++ compiler; without one they run in the interpreter.
+
+To build from source:
+
 **Windows** (Visual Studio 2022 or 2026 with "Desktop development with C++"):
 
 ```powershell
@@ -80,8 +92,7 @@ cmake -B build && cmake --build build
 ./bin/axiom examples/hello.ax
 ```
 
-Prebuilt archives (Windows x64, Linux x64, macOS arm64) are attached to releases, starting with 0.3.1: unpack one and
-run `bin/axiom`. Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
+Messages are in English; `--lang=pl` or `AXIOM_LANG=pl` switches them to Polish.
 
 Next: the [language guide](docs/spec.en.md) and the [examples](#examples).
 

@@ -2,7 +2,7 @@
     "name": "axiom-language",
     "displayName": "Axiom",
     "description": "Axiom language (.ax): syntax highlighting, language server (completion, live errors, go to definition, rename, formatting), run, tests and debugger",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "publisher": "axiom",
     "engines": { "vscode": "^1.70.0" },
     "categories": ["Programming Languages", "Debuggers", "Formatters"],

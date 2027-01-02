@@ -560,7 +560,7 @@ Json handle(const std::string& method, const Json& params, bool& shutdown) {
         res.set("capabilities", caps);
         Json info = Json::obj();
         info.set("name", "axiom-lsp");
-        info.set("version", "0.3.1");
+        info.set("version", "0.3.2");
         res.set("serverInfo", info);
         return res;
     }

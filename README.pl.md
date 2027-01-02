@@ -61,7 +61,13 @@ for imie in dorosli { print(powitanie(imie)); }
 | `@cuda fun f(mut x: buffer<f32>) { ... }` | kernel na kartę NVIDIA, uruchamiany przez `await cuda.launch(f, grid = 4)(x)`; nigdy nie liczy na CPU |
 | `;` | koniec instrukcji (przed `}` można pominąć) |
 
-## Szybki start (Windows)
+## Gotowe pliki
+
+Archiwa dla Windows x64, Linux x64 (glibc 2.35 lub nowsza) i macOS na procesorach Apple są na stronie
+[Releases](https://github.com/ATSP5/Axiom/releases). Po rozpakowaniu: `bin/axiom examples/hello.ax`. Pliki nie są podpisane;
+jeśli macOS blokuje program, wpisz `xattr -d com.apple.quarantine bin/axiom`. Kompilatora C++ wymagają tylko funkcje `@jit`.
+
+## Budowanie ze źródeł (Windows)
 
 ```bat
 build.bat

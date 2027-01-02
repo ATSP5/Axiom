@@ -35,7 +35,7 @@ Ciągła integracja: `.github/workflows/ci.yml` (Windows, Linux, macOS).
 | `src/interp.*` | Zasięgi blokowe, instrukcje, klasy (MRO C3), przeciążanie, modyfikatory dostępu, właściwości, `static`, `readonly`, wyjątki (`except*`), moduły, `axiom test` |
 | `src/generics.cpp` | Generyki: specjalizacje, ograniczenia (`A + B`, `where`), wnioskowanie (także z konstruktora), niejawne `this` |
 | `src/eval.cpp` | Wyrażenia, zakresy (także zmiennoprzecinkowe), wyrażenia składane |
-| `src/complex.cpp`, `src/bytes.cpp` | Typy `complex` i `bytes` (kodowania utf-8/16, ascii, latin-1, cp1250) |
+| `src/complex.cpp`, `src/bytes.cpp` | Typy `complex` i `bytes` (kodowania utf-8/16, ascii, latin-1, cp1250, cp1252) |
 | `src/matrix.cpp` | Typ `Matrix`: literał `mat[...]`, indeksy i maski, operatory, redukcje, LU / QR / Jacobi, polyfit, interp1 |
 | `src/numeric.cpp`, `src/numeric2.cpp` | Rozkłady, wartości własne, FFT, równania różniczkowe, optymalizacja, całkowanie, statystyka |
 | `src/plot.cpp` | Moduł `wykres` (`pyplot`): wykresy SVG / HTML |

@@ -1,0 +1,6 @@
+b'Cr\xe8me br\xfbl\xe9e \x96 5 \x80 \x93ok\x94 \x8cuvre \x9f' true true
+b'za\xbf\xf3\xb3\xe6' zażółć
+UnicodeEncodeError: kodowanie 'cp1252' nie obsługuje znaku U+0142 (pozycja 0)
+UnicodeDecodeError: nie można zdekodować bajtu 0x81 (pozycja 1) w kodowaniu 'cp1252'
+b'a?' true
+[exit 0]

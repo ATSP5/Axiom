@@ -518,7 +518,7 @@ zgłaszają `TypeError` (porównuje się `abs(z)`). Macierze zespolone: rozdzia�
 ```axiom
 d = b"GET /\r\n\x00\xff";               # literał bajtowy (tylko ASCII i \xHH)
 d[0]; d[1:3]; len(d); 0xff in d;         # int 0..255, bytes, długość, test zawartości
-t = "zażółć".encode();                   # bytes (UTF-8); także "utf-16", "ascii", "latin-1", "cp1250"
+t = "zażółć".encode();                   # bytes (UTF-8); także "utf-16", "ascii", "latin-1", "cp1250", "cp1252"
 t.decode("utf-8"); t.hex(); bytes.fromhex("de ad"); bytes([65, 66]); bytes(3);
 open("plik.bin", "rb").read();           # tryb binarny: read() zwraca bytes, write() przyjmuje bytes
 d.xor(b"");                       # XOR z kluczem powtarzanym cyklicznie (rozszerzenie Axiom)

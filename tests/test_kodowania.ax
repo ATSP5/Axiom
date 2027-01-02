@@ -1,0 +1,8 @@
+# strony kodowe: cp1250, cp1252 i latin-1
+t = "Crème brûlée – 5 € “ok” Œuvre Ÿ";
+b = t.encode("cp1252");
+print(b, len(b) == len(t), b.decode("windows-1252") == t);
+print("zażółć".encode("cp1250"), "zażółć".encode("cp1250").decode("cp1250"));
+try { "ł".encode("cp1252"); } except UnicodeEncodeError as e { print("UnicodeEncodeError:", e); }
+try { b"a\x81".decode("cp1252"); } except UnicodeDecodeError as e { print("UnicodeDecodeError:", e); }
+print("ał".encode("cp1252", "replace"), b"\x80\x9f\xa0\xff".decode("cp1252") == "€Ÿ\u00a0ÿ");

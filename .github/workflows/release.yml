@@ -1,15 +1,19 @@
 # Wydanie: tag v* buduje i testuje interpreter na trzech systemach, a potem dołącza gotowe archiwa do wydania (szkic).
-# Ręczne uruchomienie (workflow_dispatch) tworzy same archiwa, bez wydania.
+# Gałąź release-* i ręczne uruchomienie (workflow_dispatch) tworzą same archiwa, bez wydania.
+# GitHub anuluje zadanie, gdy przez 15 minut nie ma wolnej maszyny (zdarza się to dla macOS). Wydanie powstaje wtedy bez tego
+# archiwum, a "Re-run failed jobs" je dołącza.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: ["release-*"]
   workflow_dispatch:
 
 jobs:
   package:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, name: windows-x64 }
@@ -24,10 +28,19 @@ jobs:
         shell: cmd
         run: build.bat
 
-      - name: Budowanie (Linux / macOS, CMake)
-        if: runner.os != 'Windows'
+      # starsza biblioteka C i wbudowane libstdc++: program działa też na starszych dystrybucjach
+      - name: Budowanie (Linux, w Ubuntu 22.04)
+        if: runner.os == 'Linux'
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 sh -ec '
+            apt-get update -q && apt-get install -qy --no-install-recommends g++ cmake make
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+            cmake --build build -j 4'
+
+      - name: Budowanie (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
           cmake --build build -j 4
 
       - name: Zgodność numeru wersji z tagiem
@@ -40,7 +53,11 @@ jobs:
 
       - name: Testy
         shell: pwsh
-        run: ./tests/run_tests.ps1
+        run: |
+          ./tests/run_tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $(if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }) test lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Archiwum
         shell: pwsh
@@ -48,8 +65,17 @@ jobs:
           $dir = "axiom-${{ matrix.name }}"
           New-Item -ItemType Directory "$dir/bin" | Out-Null
           Copy-Item $(if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }) "$dir/bin"
-          Copy-Item -Recurse lib, examples, docs, LICENSE, README.md, README.pl.md, CHANGELOG.md $dir
+          Copy-Item -Recurse lib, examples, docs, tools, LICENSE, README.md, README.pl.md, CHANGELOG.md $dir
           if ($IsWindows) { Compress-Archive $dir "$dir.zip" } else { tar czf "$dir.tar.gz" $dir }
+          # próba: rozpakowane archiwum działa w innym katalogu
+          $t = Join-Path $env:RUNNER_TEMP "proba"
+          New-Item -ItemType Directory $t | Out-Null
+          if ($IsWindows) { Expand-Archive "$dir.zip" $t } else { tar xzf "$dir.tar.gz" -C $t }
+          Set-Location "$t/$dir"
+          foreach ($x in "hello", "tour", "log_report") {
+            & $(if ($IsWindows) { "bin/axiom.exe" } else { "bin/axiom" }) "examples/$x.ax"
+            if ($LASTEXITCODE -ne 0) { throw "examples/$x.ax: $LASTEXITCODE" }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -60,16 +86,31 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
+    if: always() && github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: axiom-*
+          path: dist
           merge-multiple: true
       - name: Szkic wydania
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" axiom-* --repo "$GITHUB_REPOSITORY" --draft --title "Axiom ${GITHUB_REF_NAME#v}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          test -f dist/axiom-windows-x64.zip && test -f dist/axiom-linux-x64.tar.gz
+          test -f dist/axiom-macos-arm64.tar.gz || echo "::warning::Brak archiwum macOS: uruchom ponownie nieudane zadanie."
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/axiom-* --clobber
+          else
+            awk -v h="## ${TAG#v}" '$0 == h { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md > notes.md
+            test -s notes.md
+            echo "Full list of changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md)" >> notes.md
+            gh release create "$TAG" dist/axiom-* --draft --verify-tag --title "Axiom ${TAG#v}" --notes-file notes.md
+          fi

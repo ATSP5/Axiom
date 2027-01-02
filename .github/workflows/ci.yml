@@ -3,6 +3,7 @@ name: CI
 
 on:
   push:
+    branches: ["**"]      # tagi buduje i testuje release.yml
   pull_request:
 
 jobs:
