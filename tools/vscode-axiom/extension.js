@@ -22,6 +22,10 @@ function axiomPath() {
             if (fs.existsSync(p)) return p;
         }
     }
+    try {   // zapisana przez tools/install-vscode.ps1
+        const p = fs.readFileSync(path.join(__dirname, 'interpreter.txt'), 'utf8').trim();
+        if (p && fs.existsSync(p)) return p;
+    } catch (e) { /* brak pliku: axiom z PATH */ }
     return process.platform === 'win32' ? 'axiom.exe' : 'axiom';
 }
 

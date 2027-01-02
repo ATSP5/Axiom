@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `tools/install-vscode.ps1` installs the VS Code extension as a package. Before, it copied the folder, which current VS Code
+  ignores: `.ax` files opened as plain text. The extension also finds the interpreter when another folder is open.
+
 ## 0.3.1
 
 ### Security
